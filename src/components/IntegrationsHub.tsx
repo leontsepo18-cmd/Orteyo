@@ -1,0 +1,289 @@
+import { useState } from "react";
+import { Check, Copy, Cpu, Plus, Terminal, Webhook } from "lucide-react";
+import type { WebhookDelivery, WebhookEndpoint } from "../../shared/types.js";
+import { api } from "../api.js";
+
+interface IntegrationsHubProps {
+  endpoints: WebhookEndpoint[];
+  deliveries: WebhookDelivery[];
+  sinkEvents: Array<{ id: string; event: string; signature: string; payload: unknown; receivedAt: string }>;
+  onRefresh: () => void;
+}
+
+const MCP_PRESETS = [
+  {
+    label: "List MCP Tools (tools/list)",
+    method: "tools/list",
+    params: {},
+  },
+  {
+    label: "Lookup Company via MCP",
+    method: "tools/call",
+    params: {
+      name: "orteyo_lookup_company",
+      arguments: { query: "STRIPE PAYMENTS COMPANY", jurisdiction: "US-DE" },
+    },
+  },
+  {
+    label: "Create Verification Session via MCP",
+    method: "tools/call",
+    params: {
+      name: "orteyo_create_verification_session",
+      arguments: { externalUserId: "claude_agent_user_42" },
+    },
+  },
+  {
+    label: "Ask Charlotte AI via MCP",
+    method: "tools/call",
+    params: {
+      name: "orteyo_configure_flow_with_charlotte",
+      arguments: { instruction: "Set user fee to $6.50 and keep IDs for 20 minutes" },
+    },
+  },
+];
+
+export function IntegrationsHub({
+  endpoints,
+  deliveries,
+  sinkEvents,
+  onRefresh,
+}: IntegrationsHubProps) {
+  const [newUrl, setNewUrl] = useState("https://example.com/webhooks/orteyo");
+  const [copied, setCopied] = useState<string | null>(null);
+  const [mcpMethod, setMcpMethod] = useState("tools/list");
+  const [mcpParamsText, setMcpParamsText] = useState("{}");
+  const [mcpOutput, setMcpOutput] = useState<string>("");
+  const [mcpBusy, setMcpBusy] = useState(false);
+
+  const claudeConfig = JSON.stringify(
+    {
+      mcpServers: {
+        orteyo: {
+          command: "npm",
+          args: ["run", "mcp", "--prefix", "c:/Games/orteyo"],
+        },
+      },
+    },
+    null,
+    2
+  );
+
+  const copyText = async (label: string, text: string) => {
+    await navigator.clipboard.writeText(text);
+    setCopied(label);
+    setTimeout(() => setCopied(null), 1500);
+  };
+
+  const runMcpCall = async (methodOverride?: string, paramsOverride?: Record<string, unknown>) => {
+    setMcpBusy(true);
+    try {
+      const method = methodOverride ?? mcpMethod;
+      const params = paramsOverride ?? (JSON.parse(mcpParamsText || "{}") as Record<string, unknown>);
+      const res = await api.callMcp(method, params);
+      setMcpOutput(JSON.stringify(res, null, 2));
+      onRefresh();
+    } catch (err) {
+      setMcpOutput(err instanceof Error ? err.message : "Invalid JSON or MCP error");
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      {/* Left: Real-time Webhooks & Live Sink */}
+      <div className="space-y-6 lg:col-span-6">
+        <div className="surface-card p-5 space-y-4">
+          <div className="flex items-center gap-2.5">
+            <Webhook className="h-5 w-5 text-emerald-400" />
+            <div>
+              <h2 className="text-sm font-semibold tracking-tight text-white">Instant App Webhooks (HMAC-SHA256)</h2>
+              <p className="text-xs text-zinc-400">
+                Orteyo pushes signed JSON updates to your app the moment ID, liveness, KYB, or decisions complete.
+              </p>
+            </div>
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await api.createWebhookEndpoint(newUrl, ["*"]);
+              onRefresh();
+            }}
+            className="flex gap-2"
+          >
+            <input
+              value={newUrl}
+              onChange={(e) => setNewUrl(e.target.value)}
+              placeholder="https://yourapp.com/api/orteyo-webhook"
+              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-zinc-200"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Endpoint
+            </button>
+          </form>
+
+          <div className="space-y-2">
+            {endpoints.map((ep) => (
+              <div
+                key={ep.id}
+                className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-mono text-slate-200">{ep.url}</div>
+                  <div className="mt-0.5 text-[11px] text-slate-500 font-mono">
+                    Secret: {ep.secret.slice(0, 14)}••••
+                  </div>
+                </div>
+                <label className="flex items-center gap-1.5 text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={ep.enabled}
+                    onChange={async (e) => {
+                      await api.toggleWebhookEndpoint(ep.id, e.target.checked);
+                      onRefresh();
+                    }}
+                    className="accent-indigo-500"
+                  />
+                  Active
+                </label>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Live SSE Host App Receiver */}
+        <div className="surface-card p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-semibold text-white">Live Host App Webhook Receiver</h3>
+              <p className="text-xs text-slate-400">
+                Real-time SSE feed of events received at <code className="text-indigo-300">/api/webhooks/sink</code>.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              LIVE SSE
+            </span>
+          </div>
+
+          <div className="max-h-72 space-y-2 overflow-y-auto">
+            {sinkEvents.length === 0 && deliveries.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No webhook events yet. Start or complete a verification session to watch instant updates stream here.
+              </p>
+            ) : (
+              (sinkEvents.length > 0 ? sinkEvents : deliveries).slice(0, 12).map((item) => {
+                const isSink = "receivedAt" in item;
+                return (
+                  <div
+                    key={item.id}
+                    className="rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-indigo-300">{item.event}</span>
+                      <span className="text-[10px] text-slate-500">
+                        {new Date(isSink ? item.receivedAt : item.createdAt).toLocaleTimeString()}
+                      </span>
+                    </div>
+                    <div className="mt-1 truncate font-mono text-[10px] text-emerald-400">
+                      X-Orteyo-Signature: {item.signature}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Right: MCP Server for ChatGPT & Claude */}
+      <div className="space-y-6 lg:col-span-6">
+        <div className="surface-card p-5 space-y-4">
+          <div className="flex items-center gap-2">
+            <Cpu className="h-5 w-5 text-indigo-400" />
+            <div>
+              <h2 className="text-sm font-semibold text-white">
+                Orteyo MCP Server (ChatGPT, Claude &amp; AI Agents)
+              </h2>
+              <p className="text-xs text-slate-400">
+                Connect AI assistants over stdio or HTTP JSON-RPC (<code className="text-indigo-300">/api/mcp</code>).
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-950 p-3 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-300">Claude Desktop / Local MCP Config (stdio)</span>
+              <button
+                type="button"
+                onClick={() => void copyText("claude", claudeConfig)}
+                className="inline-flex items-center gap-1 text-indigo-400 hover:text-indigo-300"
+              >
+                {copied === "claude" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {copied === "claude" ? "Copied" : "Copy"}
+              </button>
+            </div>
+            <pre className="overflow-x-auto text-[11px] font-mono text-emerald-300">{claudeConfig}</pre>
+          </div>
+
+          {/* Interactive MCP Inspector */}
+          <div className="space-y-3 border-t border-slate-800 pt-3">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+              <Terminal className="h-4 w-4 text-indigo-400" />
+              Interactive MCP Tool Runner
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {MCP_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setMcpMethod(preset.method);
+                    setMcpParamsText(JSON.stringify(preset.params, null, 2));
+                    void runMcpCall(preset.method, preset.params);
+                  }}
+                  className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-300 hover:border-indigo-500 hover:text-white"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2">
+              <input
+                value={mcpMethod}
+                onChange={(e) => setMcpMethod(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white"
+              />
+              <textarea
+                rows={4}
+                value={mcpParamsText}
+                onChange={(e) => setMcpParamsText(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-200"
+              />
+              <button
+                type="button"
+                disabled={mcpBusy}
+                onClick={() => void runMcpCall()}
+                className="rounded-lg bg-white px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-50"
+              >
+                {mcpBusy ? "Executing MCP RPC..." : "Send JSON-RPC Request"}
+              </button>
+            </div>
+
+            {mcpOutput && (
+              <pre className="max-h-64 overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-sky-300">
+                {mcpOutput}
+              </pre>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

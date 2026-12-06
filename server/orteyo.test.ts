@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { createOrteyoApp } from "./app.js";
+import { handleMcpJsonRpc } from "./mcp/protocol.js";
+import { runCharlotteAssistant } from "./services/charlotte.js";
+import { analyzeIdDocument, analyzeSelfieLiveness } from "./services/kyc.js";
+import { verifyWebhookSignature } from "./services/webhooks.js";
+
+describe("Orteyo Core Platform", () => {
+  it("encrypts ID images with AES-256-GCM, decrypts while valid, and purges on expiry", () => {
+    const { service } = createOrteyoApp({ dbPath: ":memory:" });
+    const stored = service.vault.storeImage({
+      sessionId: "ver_test_1",
+      kind: "id_front",
+      dataUrlOrBase64: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      retentionMinutes: 10,
+    });
+
+    assert.equal(stored.algorithm, "aes-256-gcm");
+    assert.ok(stored.byteSize > 0);
+    const decrypted = service.vault.decryptItem(stored.id);
+    assert.ok(decrypted);
+    assert.equal(decrypted.mimeType, "image/png");
+
+    // Simulate clock passing beyond retention window
+    const purgedCount = service.vault.purgeExpired(new Date(Date.now() + 20 * 60_000));
+    assert.equal(purgedCount, 1);
+    assert.equal(service.vault.decryptItem(stored.id), null);
+  });
+
+  it("caches KYB company registry lookups and saves repeat-check costs", async () => {
+    const { service } = createOrteyoApp({ dbPath: ":memory:" });
+    const first = await service.kyb.lookupCompany({
+      query: "STRIPE PAYMENTS COMPANY",
+      jurisdiction: "US-DE",
+      cacheTtlHours: 24,
+      freshCostCents: 120,
+      cacheHitCostCents: 10,
+    });
+    assert.equal(first.cacheHit, false);
+    assert.equal(first.costCents, 120);
+    assert.equal(first.savedCents, 0);
+    assert.equal(first.status, "active");
+
+    const second = await service.kyb.lookupCompany({
+      query: "STRIPE PAYMENTS COMPANY",
+      jurisdiction: "US-DE",
+      cacheTtlHours: 24,
+      freshCostCents: 120,
+      cacheHitCostCents: 10,
+    });
+    assert.equal(second.cacheHit, true);
+    assert.equal(second.costCents, 10);
+    assert.equal(second.savedCents, 110);
+  });
+
+  it("parses TD3 MRZ and detects selfie spoofing attacks", () => {
+    const mrz = [
+      "P<USAMORGAN<<ALEXANDER<<<<<<<<<<<<<<<<<<<<<<",
+      "P884920142USA9205148M3108229<<<<<<<<<<<<<<04",
+    ].join("\n");
+
+    const idRes = analyzeIdDocument({
+      documentType: "passport",
+      mrzText: mrz,
+    });
+    assert.equal(idRes.fullName, "ALEXANDER MORGAN");
+    assert.equal(idRes.documentNumber, "P88492014");
+    assert.equal(idRes.nationality, "USA");
+
+    const spoof = analyzeSelfieLiveness({
+      mode: "simulation",
+      challengePrompt: "Blink once",
+      spoofScenario: "video_replay",
+      strictThreshold: 80,
+    });
+    assert.equal(spoof.passed, false);
+    assert.ok(spoof.spoofSignals.length > 0);
+  });
+
+  it("updates flow pricing, steps, retention, and theme via Charlotte AI", () => {
+    const { service } = createOrteyoApp({ dbPath: ":memory:" });
+    const flow = service.getFlow("flow_default")!;
+    const res = runCharlotteAssistant(
+      flow,
+      "Charge users $8.50, require company lookup, store IDs for 15 minutes, and use emerald theme for NovaPay"
+    );
+
+    assert.equal(res.updatedFlow.pricing.chargeEndUser, true);
+    assert.equal(res.updatedFlow.pricing.userFeeCents, 850);
+    assert.equal(res.updatedFlow.retentionMinutes, 15);
+    assert.equal(res.updatedFlow.theme.brandName, "NovaPay");
+    assert.equal(res.updatedFlow.theme.primaryColor, "#10b981");
+    const companyBlock = res.updatedFlow.blocks.find((b) => b.type === "company_lookup");
+    assert.equal(companyBlock?.enabled, true);
+    assert.equal(companyBlock?.required, true);
+  });
+
+  it("runs a full verification session, fires signed webhooks, and serves MCP tool calls", async () => {
+    const { service } = createOrteyoApp({ dbPath: ":memory:" });
+
+    const session = await service.createSession({ externalUserId: "builder_user_99" });
+    await service.submitIdStep(session.id, {
+      documentType: "passport",
+      claimedFullName: "Maya Lin",
+      claimedDocumentNumber: "P12345678",
+      imageBase64: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    });
+    await service.submitLivenessStep(session.id, {
+      mode: "webcam",
+      challengePrompt: "Blink once",
+      frameCount: 4,
+      motionVariance: 16,
+      spoofScenario: "none",
+    });
+    await service.submitCompanyStep(session.id, {
+      query: "ORTEYO LABS INC.",
+      jurisdiction: "US-DE",
+    });
+    const completed = await service.completeSession(session.id, { markPaid: true });
+
+    assert.equal(completed.status, "approved");
+    assert.equal(completed.amountChargedCents, 499);
+    assert.ok(completed.builderMarginCents > 0);
+
+    // Verify signed webhook delivery
+    const endpoints = service.webhooks.listEndpoints();
+    const deliveries = service.webhooks.listDeliveries();
+    assert.ok(deliveries.length >= 4);
+    const latest = deliveries[0];
+    assert.equal(latest.delivered, true);
+    assert.equal(
+      verifyWebhookSignature(endpoints[0].secret, latest.signature, latest.payload),
+      true
+    );
+
+    // Verify MCP JSON-RPC tools/list and tools/call
+    const mcpList = await handleMcpJsonRpc(
+      { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      service
+    );
+    assert.ok(mcpList && "result" in mcpList);
+
+    const mcpLookup = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "orteyo_lookup_company",
+          arguments: { query: "ORTEYO LABS INC.", jurisdiction: "US-DE" },
+        },
+      },
+      service
+    );
+    const text = (mcpLookup?.result as { content: Array<{ text: string }> }).content[0].text;
+    const parsedLookup = JSON.parse(text);
+    assert.equal(parsedLookup.cacheHit, true);
+    assert.equal(parsedLookup.savedCents, 110);
+  });
+});

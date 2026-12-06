@@ -1,0 +1,328 @@
+import crypto from "node:crypto";
+import path from "node:path";
+import fs from "node:fs";
+import cors from "cors";
+import express from "express";
+import { z } from "zod";
+import { createDatabase } from "./db.js";
+import { handleMcpJsonRpc, MCP_TOOLS } from "./mcp/protocol.js";
+import { runCharlotteAssistant } from "./services/charlotte.js";
+import { OrteyoService } from "./services/sessions.js";
+export function createOrteyoApp(options) {
+    const app = express();
+    app.use(cors());
+    app.use(express.json({ limit: "10mb" }));
+    const db = createDatabase(options?.dbPath);
+    const localSinkEvents = [];
+    const sseClients = new Set();
+    const broadcastSse = (event, data) => {
+        const serialized = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+        for (const res of sseClients) {
+            res.write(serialized);
+        }
+    };
+    const service = new OrteyoService(db, (event, payload, signature) => {
+        const entry = {
+            id: `sink_${crypto.randomBytes(5).toString("hex")}`,
+            event,
+            signature,
+            payload,
+            receivedAt: new Date().toISOString(),
+        };
+        localSinkEvents.unshift(entry);
+        if (localSinkEvents.length > 50)
+            localSinkEvents.pop();
+        broadcastSse("webhook", entry);
+    });
+    // Periodic background sweep of expired ephemeral vault items
+    const sweepTimer = setInterval(() => {
+        service.vault.purgeExpired();
+    }, 30_000);
+    sweepTimer.unref();
+    app.get("/api/health", (_req, res) => {
+        const dbUrl = process.env.DATABASE_URL || "";
+        const provider = dbUrl.includes("neon.tech")
+            ? "neon-postgresql"
+            : dbUrl.includes("supabase")
+                ? "supabase-postgresql"
+                : dbUrl
+                    ? "postgresql"
+                    : "sqlite-local";
+        res.json({
+            ok: true,
+            service: "orteyo",
+            database: dbUrl ? "postgresql" : "sqlite",
+            provider,
+            timestamp: new Date().toISOString(),
+        });
+    });
+    app.get("/api/events", (req, res) => {
+        res.setHeader("Content-Type", "text/event-stream");
+        res.setHeader("Cache-Control", "no-cache");
+        res.setHeader("Connection", "keep-alive");
+        res.flushHeaders?.();
+        sseClients.add(res);
+        res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+        req.on("close", () => {
+            sseClients.delete(res);
+        });
+    });
+    // Flows & Charlotte AI
+    app.get("/api/flows", (_req, res) => {
+        res.json(service.listFlows());
+    });
+    app.get("/api/flows/:id", (req, res) => {
+        const flow = service.getFlow(req.params.id);
+        if (!flow)
+            return res.status(404).json({ error: "Flow not found" });
+        res.json(flow);
+    });
+    app.put("/api/flows/:id", (req, res) => {
+        const existing = service.getFlow(req.params.id);
+        if (!existing)
+            return res.status(404).json({ error: "Flow not found" });
+        const updated = service.updateFlow(existing.id, {
+            ...existing,
+            ...req.body,
+            id: existing.id,
+            slug: existing.slug,
+        });
+        res.json(updated);
+    });
+    app.post("/api/flows/:id/charlotte", (req, res) => {
+        const existing = service.getFlow(req.params.id);
+        if (!existing)
+            return res.status(404).json({ error: "Flow not found" });
+        const parsed = z.object({ prompt: z.string().min(1) }).safeParse(req.body);
+        if (!parsed.success)
+            return res.status(400).json({ error: "Prompt is required" });
+        const suggestion = runCharlotteAssistant(existing, parsed.data.prompt);
+        const saved = service.updateFlow(existing.id, suggestion.updatedFlow);
+        res.json({
+            reply: suggestion.reply,
+            actionsApplied: suggestion.actionsApplied,
+            flow: saved,
+        });
+    });
+    // Verification Sessions
+    app.get("/api/sessions", (_req, res) => {
+        res.json(service.listSessions());
+    });
+    app.post("/api/sessions", async (req, res) => {
+        const parsed = z
+            .object({
+            flowId: z.string().optional(),
+            externalUserId: z.string().min(1).default(`user_${Date.now().toString().slice(-5)}`),
+        })
+            .safeParse(req.body ?? {});
+        if (!parsed.success)
+            return res.status(400).json({ error: parsed.error.flatten() });
+        const session = await service.createSession(parsed.data);
+        broadcastSse("session_updated", session);
+        res.status(201).json(session);
+    });
+    app.get("/api/sessions/:id", (req, res) => {
+        const session = service.getSession(req.params.id);
+        if (!session)
+            return res.status(404).json({ error: "Session not found" });
+        res.json(session);
+    });
+    app.post("/api/sessions/:id/id-document", async (req, res) => {
+        try {
+            const parsed = z
+                .object({
+                documentType: z.enum(["passport", "drivers_license", "national_id"]).default("passport"),
+                mrzText: z.string().optional(),
+                claimedFullName: z.string().optional(),
+                claimedDocumentNumber: z.string().optional(),
+                claimedNationality: z.string().optional(),
+                claimedDateOfBirth: z.string().optional(),
+                claimedExpiryDate: z.string().optional(),
+                imageBase64: z.string().optional(),
+                simulateTamper: z.boolean().optional(),
+            })
+                .safeParse(req.body ?? {});
+            if (!parsed.success)
+                return res.status(400).json({ error: parsed.error.flatten() });
+            const updated = await service.submitIdStep(req.params.id, parsed.data);
+            broadcastSse("session_updated", updated);
+            res.json(updated);
+        }
+        catch (err) {
+            res.status(404).json({ error: err instanceof Error ? err.message : "Session error" });
+        }
+    });
+    app.post("/api/sessions/:id/liveness", async (req, res) => {
+        try {
+            const parsed = z
+                .object({
+                mode: z.enum(["webcam", "upload", "simulation"]).default("webcam"),
+                challengePrompt: z.string().default("Look directly at the camera and blink once"),
+                frameCount: z.number().optional(),
+                motionVariance: z.number().optional(),
+                imageBase64: z.string().optional(),
+                spoofScenario: z
+                    .enum(["none", "printed_photo", "video_replay", "deepfake_mask"])
+                    .default("none"),
+            })
+                .safeParse(req.body ?? {});
+            if (!parsed.success)
+                return res.status(400).json({ error: parsed.error.flatten() });
+            const updated = await service.submitLivenessStep(req.params.id, parsed.data);
+            broadcastSse("session_updated", updated);
+            res.json(updated);
+        }
+        catch (err) {
+            res.status(404).json({ error: err instanceof Error ? err.message : "Session error" });
+        }
+    });
+    app.post("/api/sessions/:id/company", async (req, res) => {
+        try {
+            const parsed = z
+                .object({
+                query: z.string().min(1),
+                jurisdiction: z.string().optional(),
+                forceRefresh: z.boolean().optional(),
+                tryLiveGleif: z.boolean().optional(),
+            })
+                .safeParse(req.body ?? {});
+            if (!parsed.success)
+                return res.status(400).json({ error: parsed.error.flatten() });
+            const updated = await service.submitCompanyStep(req.params.id, parsed.data);
+            broadcastSse("session_updated", updated);
+            res.json(updated);
+        }
+        catch (err) {
+            res.status(404).json({ error: err instanceof Error ? err.message : "Session error" });
+        }
+    });
+    app.post("/api/sessions/:id/complete", async (req, res) => {
+        try {
+            const markPaid = Boolean(req.body?.markPaid ?? true);
+            const updated = await service.completeSession(req.params.id, { markPaid });
+            broadcastSse("session_updated", updated);
+            res.json(updated);
+        }
+        catch (err) {
+            res.status(404).json({ error: err instanceof Error ? err.message : "Session error" });
+        }
+    });
+    // Direct KYB lookup & cache inspection
+    app.get("/api/kyb/cache", (_req, res) => {
+        res.json(service.kyb.listCache());
+    });
+    app.post("/api/kyb/lookup", async (req, res) => {
+        const parsed = z
+            .object({
+            query: z.string().min(1),
+            jurisdiction: z.string().optional(),
+            forceRefresh: z.boolean().optional(),
+            tryLiveGleif: z.boolean().optional(),
+        })
+            .safeParse(req.body ?? {});
+        if (!parsed.success)
+            return res.status(400).json({ error: parsed.error.flatten() });
+        const flow = service.getFlow("flow_default");
+        const result = await service.kyb.lookupCompany({
+            query: parsed.data.query,
+            jurisdiction: parsed.data.jurisdiction,
+            cacheTtlHours: flow.kybCacheTtlHours,
+            freshCostCents: flow.pricing.baseKybCostCents,
+            cacheHitCostCents: flow.pricing.baseKybCacheHitCostCents,
+            forceRefresh: parsed.data.forceRefresh,
+            tryLiveGleif: parsed.data.tryLiveGleif,
+        });
+        res.json(result);
+    });
+    app.delete("/api/kyb/cache/:key", (req, res) => {
+        const deleted = service.kyb.invalidateCache(decodeURIComponent(req.params.key));
+        res.json({ deleted });
+    });
+    // Ephemeral Encrypted Vault
+    app.get("/api/vault", (_req, res) => {
+        res.json(service.vault.listItems());
+    });
+    app.post("/api/vault/:id/purge", (req, res) => {
+        const purged = service.vault.purgeItem(req.params.id);
+        res.json({ purged });
+    });
+    app.post("/api/vault/purge-expired", (_req, res) => {
+        const count = service.vault.purgeExpired();
+        res.json({ purgedCount: count });
+    });
+    app.get("/api/vault/:id/preview", (req, res) => {
+        const item = service.vault.decryptItem(req.params.id);
+        if (!item)
+            return res.status(410).json({ error: "Vault item expired or purged" });
+        res.setHeader("Content-Type", item.mimeType);
+        res.send(item.buffer);
+    });
+    // Webhooks
+    app.get("/api/webhooks/endpoints", (_req, res) => {
+        res.json(service.webhooks.listEndpoints());
+    });
+    app.post("/api/webhooks/endpoints", (req, res) => {
+        const parsed = z
+            .object({
+            url: z.string().url(),
+            events: z.array(z.string()).min(1).default(["*"]),
+        })
+            .safeParse(req.body ?? {});
+        if (!parsed.success)
+            return res.status(400).json({ error: parsed.error.flatten() });
+        const endpoint = service.webhooks.createEndpoint(parsed.data);
+        res.status(201).json(endpoint);
+    });
+    app.patch("/api/webhooks/endpoints/:id", (req, res) => {
+        const updated = service.webhooks.toggleEndpoint(req.params.id, Boolean(req.body?.enabled));
+        res.json({ updated });
+    });
+    app.delete("/api/webhooks/endpoints/:id", (req, res) => {
+        const deleted = service.webhooks.deleteEndpoint(req.params.id);
+        res.json({ deleted });
+    });
+    app.get("/api/webhooks/deliveries", (_req, res) => {
+        res.json(service.webhooks.listDeliveries());
+    });
+    app.get("/api/webhooks/sink", (_req, res) => {
+        res.json(localSinkEvents);
+    });
+    app.post("/api/webhooks/sink", (req, res) => {
+        const entry = {
+            id: `sink_${crypto.randomBytes(5).toString("hex")}`,
+            event: String(req.headers["x-orteyo-event"] || "unknown"),
+            signature: String(req.headers["x-orteyo-signature"] || ""),
+            payload: req.body,
+            receivedAt: new Date().toISOString(),
+        };
+        localSinkEvents.unshift(entry);
+        if (localSinkEvents.length > 50)
+            localSinkEvents.pop();
+        broadcastSse("webhook", entry);
+        res.json({ received: true });
+    });
+    // Analytics
+    app.get("/api/analytics", (_req, res) => {
+        res.json(service.getAnalytics());
+    });
+    // MCP over HTTP JSON-RPC (for ChatGPT / Claude remote MCP connectors & in-app Inspector)
+    app.get("/api/mcp/tools", (_req, res) => {
+        res.json({ tools: MCP_TOOLS });
+    });
+    app.post("/api/mcp", async (req, res) => {
+        const rpcReq = req.body;
+        const response = await handleMcpJsonRpc(rpcReq, service);
+        if (!response)
+            return res.status(204).end();
+        res.json(response);
+    });
+    // Serve built client in production
+    const distClient = path.resolve(process.cwd(), "dist");
+    if (fs.existsSync(path.join(distClient, "index.html"))) {
+        app.use(express.static(distClient));
+        app.get(/^(?!\/api).*/, (_req, res) => {
+            res.sendFile(path.join(distClient, "index.html"));
+        });
+    }
+    return { app, db, service };
+}

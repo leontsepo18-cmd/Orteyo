@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+/* Astryx-inspired semantic CSS variable tokens in OKLCH */
+:root {
+  color-scheme: dark;
+  --ax-bg: oklch(0.115 0.008 260);
+  --ax-surface: oklch(0.145 0.01 260);
+  --ax-surface-elevated: oklch(0.175 0.012 260);
+  --ax-border: oklch(1 0 0 / 0.08);
+  --ax-border-strong: oklch(1 0 0 / 0.16);
+  --ax-text-primary: oklch(0.97 0.004 260);
+  --ax-text-secondary: oklch(0.74 0.012 260);
+  --ax-text-muted: oklch(0.55 0.012 260);
+  --ax-accent: oklch(0.76 0.165 162);
+  --ax-accent-soft: oklch(0.76 0.165 162 / 0.12);
+  --ax-radius-card: 16px;
+}
+
+@layer base {
+  body {
+    font-family: "Instrument Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    background-color: var(--ax-bg);
+    color: var(--ax-text-primary);
+    letter-spacing: -0.01em;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+}
+
+.ax-display {
+  font-size: clamp(2.15rem, 4.2vw, 3.35rem);
+  line-height: 1.04;
+  letter-spacing: -0.035em;
+}
+
+.bg-grid-subtle {
+  background-image:
+    linear-gradient(to right, oklch(1 0 0 / 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, oklch(1 0 0 / 0.03) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+.surface-card {
+  background: var(--ax-surface);
+  border: 1px solid var(--ax-border);
+  border-radius: var(--ax-radius-card);
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+.surface-card:hover {
+  border-color: var(--ax-border-strong);
+}
+
+.surface-panel {
+  background: var(--ax-surface-elevated);
+  border: 1px solid var(--ax-border);
+}
