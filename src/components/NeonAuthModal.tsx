@@ -104,7 +104,7 @@ function NeonAuthControlInner({ client }: { client: NonNullable<typeof authClien
 
       {open && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#111114] p-5 shadow-2xl">
+          <div className="w-full max-w-sm rounded-2xl border border-white/10 bg-slate-950 p-5 shadow-2xl">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-sm font-semibold text-white">
                 {mode === "signin" ? "Sign in with Neon Auth" : "Create Neon Auth account"}

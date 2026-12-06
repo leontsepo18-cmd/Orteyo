@@ -4,7 +4,6 @@ import {
   Cpu,
   LayoutGrid,
   Lock,
-  ShieldCheck,
   UserCheck,
 } from "lucide-react";
 import type {
@@ -16,12 +15,13 @@ import type {
   WebhookDelivery,
   WebhookEndpoint,
 } from "../shared/types.js";
-import { api, formatMoney } from "./api.js";
+import { api } from "./api.js";
 import { BuilderStudio } from "./components/BuilderStudio.tsx";
 import { HostedVerify } from "./components/HostedVerify.tsx";
 import { IntegrationsHub } from "./components/IntegrationsHub.tsx";
 import { LiveSessionsBridge } from "./components/LiveSessionsBridge.tsx";
 import { NeonAuthControl } from "./components/NeonAuthModal.tsx";
+import { SealMark } from "./components/Guilloche.tsx";
 import { OverviewHero } from "./components/OverviewHero.tsx";
 import { VaultAndKyb } from "./components/VaultAndKyb.tsx";
 import { realtimeClient } from "./neon.ts";
@@ -106,80 +106,70 @@ export default function App() {
     { id: "integrations", label: "Webhooks & MCP", icon: Cpu },
   ];
 
+  const pageTitles: Record<TabId, { eyebrow: string; title: string; description: string }> = {
+    overview: { eyebrow: "Workspace", title: "Overview", description: "Your identity operations at a glance." },
+    studio: { eyebrow: "Configure", title: "Flow studio", description: "Design the checks, pricing, and experience in your verification flow." },
+    verify: { eyebrow: "Simulate", title: "Hosted verification", description: "Run a complete verification session and inspect each decision." },
+    vault: { eyebrow: "Data & intelligence", title: "Vault and KYB", description: "Manage short lived identity data and company registry checks." },
+    integrations: { eyebrow: "Developers", title: "Integrations", description: "Connect event delivery and run the Orteyo MCP tools." },
+  };
+
+  const statusDot = realtimeStatus === "live" ? "bg-emerald-400" : realtimeStatus === "error" ? "bg-rose-400" : "bg-zinc-500";
+  const idx = navItems.findIndex((n) => n.id === tab);
+
   return (
-    <div className="min-h-screen bg-[#09090b] bg-grid-subtle text-zinc-100">
-      {/* Sleek Obsidian Navbar */}
-      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#09090b]/85 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <button
-            type="button"
-            onClick={() => setTab("overview")}
-            className="flex items-center gap-2.5 text-left"
-          >
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-white text-zinc-950 shadow-sm">
-              <ShieldCheck className="h-4 w-4" />
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold tracking-tight text-white">Orteyo</span>
-              <span className="rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                v1.0
-              </span>
-            </div>
-          </button>
+    <div className="app-shell min-h-screen text-zinc-100 xl:pl-[248px]">
+      {/* desktop rail */}
+      <aside className="rail theme-dark-scope hidden xl:flex">
+        <button type="button" onClick={() => setTab("overview")} className="flex items-center gap-3 text-left">
+          <SealMark size={44} />
+          <span>
+            <span className="block font-[family-name:var(--font-display)] text-[22px] font-light leading-none tracking-[-0.03em] text-white">Orteyo</span>
+            <span className="label mt-1.5 block !text-[9px]">Identity · Series 26</span>
+          </span>
+        </button>
 
-          <nav className="flex flex-wrap items-center gap-1 rounded-xl border border-white/[0.08] bg-white/[0.02] p-1">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                    active
-                      ? "bg-white text-zinc-950 shadow-sm"
-                      : "text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100"
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
+        <div className="mt-10 mb-3 label !text-[9px] !text-zinc-600">Index</div>
+        <nav aria-label="Main navigation" className="flex flex-col gap-0.5">
+          {navItems.map((item, i) => (
+            <button key={item.id} type="button" onClick={() => setTab(item.id)} className={`rail-link ${tab === item.id ? "on" : ""}`}>
+              <span className="n">{String(i + 1).padStart(2, "0")}</span>
+              {item.label}
+            </button>
+          ))}
+        </nav>
 
-          <div className="hidden items-center gap-2.5 text-xs lg:flex">
-            <span className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1 font-mono text-[11px] text-zinc-400">
-              DB: <span className="text-zinc-200">{dbProvider}</span>
-            </span>
+        <div className="mt-auto space-y-4">
+          <div className="space-y-2 border-t border-dashed border-white/15 pt-4">
+            <span className="system-chip"><span className="live-dot h-1.5 w-1.5" />db / {dbProvider}</span>
             {realtimeClient && (
-              <span className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1 font-mono text-[11px] text-zinc-400">
-                RT:{" "}
-                <span
-                  className={
-                    realtimeStatus === "live"
-                      ? "text-emerald-400"
-                      : realtimeStatus === "error"
-                        ? "text-rose-400"
-                        : "text-zinc-200"
-                  }
-                >
-                  {realtimeStatus}
-                </span>
+              <span className="system-chip block">
+                <span className={`mr-2 inline-block h-1.5 w-1.5 rounded-full ${statusDot}`} />
+                realtime / {realtimeStatus}
               </span>
-            )}
-            <NeonAuthControl />
-            {analytics && (
-              <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1 font-mono text-[11px] text-zinc-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                <span>Margin {formatMoney(analytics.totalBuilderMarginCents, flow?.pricing.currency)}</span>
-                <span className="text-zinc-600">|</span>
-                <span className="text-emerald-400">Saved {formatMoney(analytics.kybTotalSavedCents)}</span>
-              </div>
             )}
           </div>
+          <NeonAuthControl />
+          <p className="microprint">SPECIMEN · NO. ORT-0482-7 · NOT VALID FOR TRAVEL · VERIFIED ON DEVICE ·</p>
         </div>
+      </aside>
+
+      {/* mobile bar */}
+      <header className="mobile-bar sticky top-0 z-30 xl:hidden">
+        <div className="flex items-center justify-between px-5 pt-3">
+          <button type="button" onClick={() => setTab("overview")} className="flex items-center gap-2.5">
+            <SealMark size={34} />
+            <span className="font-[family-name:var(--font-display)] text-[20px] font-light tracking-[-0.03em] text-white">Orteyo</span>
+          </button>
+          <NeonAuthControl />
+        </div>
+        <nav aria-label="Main navigation" className="mobile-nav flex gap-1 px-3 pb-2 pt-2">
+          {navItems.map((item) => (
+            <button key={item.id} type="button" onClick={() => setTab(item.id)} className={`rail-link !w-auto whitespace-nowrap ${tab === item.id ? "on" : ""}`}>
+              {item.label}
+            </button>
+          ))}
+        </nav>
       </header>
 
       {realtimeClient && (
@@ -189,10 +179,21 @@ export default function App() {
         />
       )}
 
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+      <main className="mx-auto max-w-[1240px] px-5 pb-20 pt-8 sm:px-10 xl:pt-14">
         {loadError && (
           <div className="mb-6 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
             API connection warning: {loadError}
+          </div>
+        )}
+
+        {tab !== "overview" && (
+          <div className="mb-10">
+            <p className="eyebrow"><b>{String(idx + 1).padStart(2, "0")} /</b>{pageTitles[tab].eyebrow}</p>
+            <div className="mt-5 grid grid-cols-1 items-end gap-x-12 gap-y-4 lg:grid-cols-12">
+              <h1 className="ax-h1 lg:col-span-7">{pageTitles[tab].title}</h1>
+              <p className="max-w-md text-[15px] leading-relaxed text-zinc-400 lg:col-span-5 lg:justify-self-end">{pageTitles[tab].description}</p>
+            </div>
+            <div className="rule-ornate mt-8"><span className="text-[10px]">◆</span></div>
           </div>
         )}
 

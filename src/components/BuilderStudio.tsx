@@ -135,9 +135,9 @@ export function BuilderStudio({ flow, onFlowChange, onLaunchHosted }: BuilderStu
         : "rounded-xl";
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+    <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
       {/* Left: Drag-and-Drop Flow Builder */}
-      <div className="space-y-4 lg:col-span-4">
+      <div className="space-y-4 xl:col-span-4">
         <div className="surface-card rounded-2xl p-4">
           <div className="mb-3 flex items-center justify-between">
             <div>
@@ -297,7 +297,7 @@ export function BuilderStudio({ flow, onFlowChange, onLaunchHosted }: BuilderStu
       </div>
 
       {/* Center: Live Branded Verification Screen Preview */}
-      <div className="space-y-4 lg:col-span-4">
+      <div className="space-y-4 xl:col-span-4">
         <div className="surface-card rounded-2xl p-4">
           <div className="mb-3 flex items-center justify-between">
             <div>
@@ -370,7 +370,7 @@ export function BuilderStudio({ flow, onFlowChange, onLaunchHosted }: BuilderStu
 
           {/* Phone / Embedded Screen Mockup */}
           <div
-            className={`border border-slate-700/80 p-5 shadow-2xl transition-all ${radiusClass}`}
+            className={`border border-slate-700/80 p-5 shadow-2xl transition-all ${radiusClass} ${flow.theme.backgroundColor === "#f8fafc" ? "" : "theme-dark-scope"}`}
             style={{ backgroundColor: flow.theme.backgroundColor }}
           >
             <div className="mb-4 flex items-center justify-between">
@@ -442,7 +442,7 @@ export function BuilderStudio({ flow, onFlowChange, onLaunchHosted }: BuilderStu
       </div>
 
       {/* Right: Charlotte AI + Custom Pricing & Margin Engine */}
-      <div className="space-y-4 lg:col-span-4">
+      <div className="space-y-4 xl:col-span-4">
         {/* Charlotte AI */}
         <div className="surface-card rounded-2xl p-4">
           <div className="mb-3 flex items-center gap-2.5">
@@ -455,7 +455,7 @@ export function BuilderStudio({ flow, onFlowChange, onLaunchHosted }: BuilderStu
             </div>
           </div>
 
-          <div className="mb-3 max-h-56 space-y-2 overflow-y-auto rounded-xl border border-white/[0.06] bg-[#070709] p-3">
+          <div className="mb-3 max-h-56 space-y-2 overflow-y-auto rounded-xl border border-white/[0.06] bg-slate-950 p-3">
             {charlotteFeed.map((msg, idx) => (
               <div
                 key={idx}

@@ -214,9 +214,9 @@ export function HostedVerify({ flow, sessions, onRefreshAll }: HostedVerifyProps
   };
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+    <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
       {/* Main Hosted Verification Card */}
-      <div className="lg:col-span-8">
+      <div className="xl:col-span-8">
         {!session ? (
           <div className="surface-card rounded-2xl p-8 text-center">
             <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-white/10 bg-white/5 text-emerald-400">
@@ -231,7 +231,7 @@ export function HostedVerify({ flow, sessions, onRefreshAll }: HostedVerifyProps
                 value={externalUserId}
                 onChange={(e) => setExternalUserId(e.target.value)}
                 placeholder="External User ID"
-                className="flex-1 rounded-lg border border-white/10 bg-[#070709] px-3 py-2 text-sm text-white"
+                className="flex-1 rounded-lg border border-white/10 bg-slate-950 px-3 py-2 text-sm text-white"
               />
               <button
                 type="button"
@@ -667,7 +667,7 @@ export function HostedVerify({ flow, sessions, onRefreshAll }: HostedVerifyProps
       </div>
 
       {/* Right: Recent Sessions Sidebar */}
-      <div className="lg:col-span-4">
+      <div className="xl:col-span-4">
         <div className="surface-card rounded-2xl p-4">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-sm font-semibold text-white">Recent Verifications</h3>

@@ -90,9 +90,9 @@ export function IntegrationsHub({
   };
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+    <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
       {/* Left: Real-time Webhooks & Live Sink */}
-      <div className="space-y-6 lg:col-span-6">
+      <div className="space-y-6 xl:col-span-6">
         <div className="surface-card p-5 space-y-4">
           <div className="flex items-center gap-2.5">
             <Webhook className="h-5 w-5 text-emerald-400" />
@@ -202,7 +202,7 @@ export function IntegrationsHub({
       </div>
 
       {/* Right: MCP Server for ChatGPT & Claude */}
-      <div className="space-y-6 lg:col-span-6">
+      <div className="space-y-6 xl:col-span-6">
         <div className="surface-card p-5 space-y-4">
           <div className="flex items-center gap-2">
             <Cpu className="h-5 w-5 text-indigo-400" />
