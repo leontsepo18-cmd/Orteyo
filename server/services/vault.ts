@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import { toIsoString, type OrteyoDb } from "../db.js";
 import type { VaultItemMetadata } from "../../shared/types.js";
 
 const DEFAULT_KEY_SEED = process.env.ORTEYO_VAULT_KEY || "orteyo-dev-ephemeral-vault-master-key-32b";
@@ -11,18 +11,18 @@ function deriveAesKey(seed: string): Buffer {
 export class EphemeralVaultService {
   private readonly key: Buffer;
 
-  constructor(private readonly db: DatabaseSync, keySeed = DEFAULT_KEY_SEED) {
+  constructor(private readonly db: OrteyoDb, keySeed = DEFAULT_KEY_SEED) {
     this.key = deriveAesKey(keySeed);
   }
 
-  storeImage(params: {
+  async storeImage(params: {
     sessionId: string;
     kind: "id_front" | "id_back" | "selfie";
     dataUrlOrBase64: string;
     mimeType?: string;
     retentionMinutes: number;
     storageCostPerMbHourCents?: number;
-  }): VaultItemMetadata {
+  }): Promise<VaultItemMetadata> {
     const parsed = parseBase64Payload(params.dataUrlOrBase64, params.mimeType ?? "image/png");
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv("aes-256-gcm", this.key, iv);
@@ -40,14 +40,12 @@ export class EphemeralVaultService {
     const rate = params.storageCostPerMbHourCents ?? 1;
     const estimatedStorageCostCents = Math.max(1, Math.round(sizeMb * hours * rate));
 
-    this.db
-      .prepare(
-        `INSERT INTO vault_items (
-          id, session_id, kind, mime_type, byte_size, sha256, algorithm,
-          iv, auth_tag, ciphertext, estimated_storage_cost_cents, created_at, expires_at, purged_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
-      )
-      .run(
+    await this.db.run(
+      `INSERT INTO vault_items (
+        id, session_id, kind, mime_type, byte_size, sha256, algorithm,
+        iv, auth_tag, ciphertext, estimated_storage_cost_cents, created_at, expires_at, purged_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      [
         id,
         params.sessionId,
         params.kind,
@@ -60,8 +58,9 @@ export class EphemeralVaultService {
         ciphertext,
         estimatedStorageCostCents,
         createdAt.toISOString(),
-        expiresAt.toISOString()
-      );
+        expiresAt.toISOString(),
+      ]
+    );
 
     return {
       id,
@@ -78,29 +77,26 @@ export class EphemeralVaultService {
     };
   }
 
-  decryptItem(id: string): { mimeType: string; buffer: Buffer } | null {
-    this.purgeExpired();
-    const row = this.db
-      .prepare(
-        `SELECT mime_type, iv, auth_tag, ciphertext, purged_at, expires_at
-         FROM vault_items WHERE id = ?`
-      )
-      .get(id) as
-      | {
-          mime_type: string;
-          iv: Uint8Array;
-          auth_tag: Uint8Array;
-          ciphertext: Uint8Array | null;
-          purged_at: string | null;
-          expires_at: string;
-        }
-      | undefined;
+  async decryptItem(id: string): Promise<{ mimeType: string; buffer: Buffer } | null> {
+    await this.purgeExpired();
+    const row = await this.db.get<{
+      mime_type: string;
+      iv: Uint8Array;
+      auth_tag: Uint8Array;
+      ciphertext: Uint8Array | null;
+      purged_at: string | Date | null;
+      expires_at: string | Date;
+    }>(
+      `SELECT mime_type, iv, auth_tag, ciphertext, purged_at, expires_at
+       FROM vault_items WHERE id = ?`,
+      [id]
+    );
 
     if (!row || row.purged_at || !row.ciphertext) {
       return null;
     }
-    if (new Date(row.expires_at).getTime() <= Date.now()) {
-      this.purgeItem(id);
+    if (new Date(toIsoString(row.expires_at)).getTime() <= Date.now()) {
+      await this.purgeItem(id);
       return null;
     }
 
@@ -110,41 +106,31 @@ export class EphemeralVaultService {
     return { mimeType: row.mime_type, buffer: plaintext };
   }
 
-  purgeItem(id: string): boolean {
+  async purgeItem(id: string): Promise<boolean> {
     const now = new Date().toISOString();
-    const result = this.db
-      .prepare(
-        `UPDATE vault_items
-         SET ciphertext = NULL, purged_at = ?
-         WHERE id = ? AND purged_at IS NULL`
-      )
-      .run(now, id);
+    const result = await this.db.run(
+      `UPDATE vault_items
+       SET ciphertext = NULL, purged_at = ?
+       WHERE id = ? AND purged_at IS NULL`,
+      [now, id]
+    );
     return Number(result.changes) > 0;
   }
 
-  purgeExpired(now = new Date()): number {
+  async purgeExpired(now = new Date()): Promise<number> {
     const iso = now.toISOString();
-    const result = this.db
-      .prepare(
-        `UPDATE vault_items
-         SET ciphertext = NULL, purged_at = ?
-         WHERE purged_at IS NULL AND expires_at <= ?`
-      )
-      .run(iso, iso);
+    const result = await this.db.run(
+      `UPDATE vault_items
+       SET ciphertext = NULL, purged_at = ?
+       WHERE purged_at IS NULL AND expires_at <= ?`,
+      [iso, iso]
+    );
     return Number(result.changes);
   }
 
-  listItems(limit = 50): VaultItemMetadata[] {
-    this.purgeExpired();
-    const rows = this.db
-      .prepare(
-        `SELECT id, session_id, kind, mime_type, byte_size, sha256, algorithm,
-                estimated_storage_cost_cents, created_at, expires_at, purged_at
-         FROM vault_items
-         ORDER BY created_at DESC
-         LIMIT ?`
-      )
-      .all(limit) as Array<{
+  async listItems(limit = 50): Promise<VaultItemMetadata[]> {
+    await this.purgeExpired();
+    const rows = await this.db.query<{
       id: string;
       session_id: string;
       kind: "id_front" | "id_back" | "selfie";
@@ -153,10 +139,17 @@ export class EphemeralVaultService {
       sha256: string;
       algorithm: "aes-256-gcm";
       estimated_storage_cost_cents: number;
-      created_at: string;
-      expires_at: string;
-      purged_at: string | null;
-    }>;
+      created_at: string | Date;
+      expires_at: string | Date;
+      purged_at: string | Date | null;
+    }>(
+      `SELECT id, session_id, kind, mime_type, byte_size, sha256, algorithm,
+              estimated_storage_cost_cents, created_at, expires_at, purged_at
+       FROM vault_items
+       ORDER BY created_at DESC
+       LIMIT ?`,
+      [limit]
+    );
 
     return rows.map((r) => ({
       id: r.id,
@@ -167,9 +160,9 @@ export class EphemeralVaultService {
       sha256: r.sha256,
       algorithm: r.algorithm,
       estimatedStorageCostCents: r.estimated_storage_cost_cents,
-      createdAt: r.created_at,
-      expiresAt: r.expires_at,
-      purgedAt: r.purged_at,
+      createdAt: toIsoString(r.created_at),
+      expiresAt: toIsoString(r.expires_at),
+      purgedAt: r.purged_at ? toIsoString(r.purged_at) : null,
     }));
   }
 }

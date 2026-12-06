@@ -1,115 +1,319 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import crypto from "node:crypto";
+import { Pool } from "pg";
 import type { FlowBlock, FlowPricing, FlowTheme, VerificationFlow } from "../shared/types.js";
 
 const DEFAULT_DATA_DIR = path.resolve(process.cwd(), "data");
 
-export function createDatabase(dbPath?: string): DatabaseSync {
-  const resolvedPath = dbPath ?? path.join(DEFAULT_DATA_DIR, "orteyo.db");
-  if (resolvedPath !== ":memory:") {
-    fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+export interface OrteyoDb {
+  readonly dialect: "postgres" | "sqlite";
+  query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
+  get<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T | null>;
+  run(sql: string, params?: unknown[]): Promise<{ changes: number }>;
+  exec(sql: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+export function parseJsonCol<T>(val: unknown): T {
+  if (typeof val === "string") {
+    return JSON.parse(val) as T;
+  }
+  return val as T;
+}
+
+export function toIsoString(val: unknown): string {
+  if (val instanceof Date) {
+    return val.toISOString();
+  }
+  return String(val);
+}
+
+function toPgPlaceholders(sql: string): string {
+  let idx = 0;
+  return sql.replace(/\?/g, () => `$${++idx}`);
+}
+
+class PostgresDb implements OrteyoDb {
+  readonly dialect = "postgres" as const;
+  private readonly pool: Pool;
+
+  constructor(connectionString: string) {
+    this.pool = new Pool({
+      connectionString: connectionString.replace("sslmode=require", "sslmode=verify-full"),
+    });
+    // Prevent idle scale-to-zero disconnects from crashing the Express server
+    this.pool.on("error", (err) => {
+      console.error("[neon-pg] idle client error:", err);
+    });
   }
 
-  const db = new DatabaseSync(resolvedPath);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
+  async query<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
+    const res = await this.pool.query(toPgPlaceholders(sql), params);
+    return res.rows as T[];
+  }
 
-    CREATE TABLE IF NOT EXISTS flows (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      slug TEXT NOT NULL UNIQUE,
-      description TEXT NOT NULL,
-      theme_json TEXT NOT NULL,
-      blocks_json TEXT NOT NULL,
-      pricing_json TEXT NOT NULL,
-      retention_minutes INTEGER NOT NULL DEFAULT 60,
-      kyb_cache_ttl_hours INTEGER NOT NULL DEFAULT 168,
-      strict_liveness_threshold INTEGER NOT NULL DEFAULT 80,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
+  async get<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T | null> {
+    const rows = await this.query<T>(sql, params);
+    return rows[0] ?? null;
+  }
 
-    CREATE TABLE IF NOT EXISTS verification_sessions (
-      id TEXT PRIMARY KEY,
-      flow_id TEXT NOT NULL REFERENCES flows(id),
-      external_user_id TEXT NOT NULL,
-      status TEXT NOT NULL,
-      risk_score INTEGER NOT NULL DEFAULT 0,
-      amount_charged_cents INTEGER NOT NULL DEFAULT 0,
-      wholesale_cost_cents INTEGER NOT NULL DEFAULT 0,
-      builder_margin_cents INTEGER NOT NULL DEFAULT 0,
-      id_result_json TEXT,
-      liveness_result_json TEXT,
-      company_result_json TEXT,
-      payment_paid INTEGER NOT NULL DEFAULT 0,
-      notes TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
+  async run(sql: string, params: unknown[] = []): Promise<{ changes: number }> {
+    const res = await this.pool.query(toPgPlaceholders(sql), params);
+    return { changes: res.rowCount ?? 0 };
+  }
 
-    CREATE TABLE IF NOT EXISTS kyb_cache (
-      cache_key TEXT PRIMARY KEY,
-      query TEXT NOT NULL,
-      jurisdiction TEXT NOT NULL,
-      registration_number TEXT NOT NULL,
-      legal_name TEXT NOT NULL,
-      status TEXT NOT NULL,
-      entity_type TEXT NOT NULL,
-      incorporated_at TEXT NOT NULL,
-      registered_address TEXT NOT NULL,
-      officers_json TEXT NOT NULL,
-      source TEXT NOT NULL,
-      hit_count INTEGER NOT NULL DEFAULT 0,
-      total_saved_cents INTEGER NOT NULL DEFAULT 0,
-      cached_at TEXT NOT NULL,
-      expires_at TEXT NOT NULL
-    );
+  async exec(sql: string): Promise<void> {
+    await this.pool.query(sql);
+  }
 
-    CREATE TABLE IF NOT EXISTS vault_items (
-      id TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      mime_type TEXT NOT NULL,
-      byte_size INTEGER NOT NULL,
-      sha256 TEXT NOT NULL,
-      algorithm TEXT NOT NULL,
-      iv BLOB NOT NULL,
-      auth_tag BLOB NOT NULL,
-      ciphertext BLOB,
-      estimated_storage_cost_cents INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL,
-      expires_at TEXT NOT NULL,
-      purged_at TEXT
-    );
+  async close(): Promise<void> {
+    await this.pool.end();
+  }
+}
 
-    CREATE TABLE IF NOT EXISTS webhook_endpoints (
-      id TEXT PRIMARY KEY,
-      url TEXT NOT NULL,
-      secret TEXT NOT NULL,
-      events_json TEXT NOT NULL,
-      enabled INTEGER NOT NULL DEFAULT 1,
-      created_at TEXT NOT NULL
-    );
+class SqliteDb implements OrteyoDb {
+  readonly dialect = "sqlite" as const;
+  private readonly raw: DatabaseSync;
 
-    CREATE TABLE IF NOT EXISTS webhook_deliveries (
-      id TEXT PRIMARY KEY,
-      endpoint_id TEXT NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,
-      session_id TEXT NOT NULL,
-      event TEXT NOT NULL,
-      payload TEXT NOT NULL,
-      signature TEXT NOT NULL,
-      status_code INTEGER,
-      response_body TEXT,
-      delivered INTEGER NOT NULL DEFAULT 0,
-      attempts INTEGER NOT NULL DEFAULT 1,
-      created_at TEXT NOT NULL
-    );
-  `);
+  constructor(resolvedPath: string) {
+    this.raw = new DatabaseSync(resolvedPath);
+  }
 
-  seedDefaults(db);
+  private normalizeParams(params: unknown[]): SQLInputValue[] {
+    return params.map((p) => (typeof p === "boolean" ? (p ? 1 : 0) : (p as SQLInputValue)));
+  }
+
+  async query<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
+    return this.raw.prepare(sql).all(...this.normalizeParams(params)) as T[];
+  }
+
+  async get<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T | null> {
+    const row = this.raw.prepare(sql).get(...this.normalizeParams(params)) as T | undefined;
+    return row ?? null;
+  }
+
+  async run(sql: string, params: unknown[] = []): Promise<{ changes: number }> {
+    const res = this.raw.prepare(sql).run(...this.normalizeParams(params));
+    return { changes: Number(res.changes) };
+  }
+
+  async exec(sql: string): Promise<void> {
+    this.raw.exec(sql);
+  }
+
+  async close(): Promise<void> {
+    this.raw.close();
+  }
+}
+
+const POSTGRES_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS flows (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL,
+    theme_json JSONB NOT NULL,
+    blocks_json JSONB NOT NULL,
+    pricing_json JSONB NOT NULL,
+    retention_minutes INTEGER NOT NULL DEFAULT 60,
+    kyb_cache_ttl_hours INTEGER NOT NULL DEFAULT 168,
+    strict_liveness_threshold INTEGER NOT NULL DEFAULT 80,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  CREATE TABLE IF NOT EXISTS verification_sessions (
+    id TEXT PRIMARY KEY,
+    flow_id TEXT NOT NULL REFERENCES flows(id),
+    external_user_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    risk_score INTEGER NOT NULL DEFAULT 0,
+    amount_charged_cents INTEGER NOT NULL DEFAULT 0,
+    wholesale_cost_cents INTEGER NOT NULL DEFAULT 0,
+    builder_margin_cents INTEGER NOT NULL DEFAULT 0,
+    id_result_json JSONB,
+    liveness_result_json JSONB,
+    company_result_json JSONB,
+    payment_paid BOOLEAN NOT NULL DEFAULT FALSE,
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  CREATE TABLE IF NOT EXISTS kyb_cache (
+    cache_key TEXT PRIMARY KEY,
+    query TEXT NOT NULL,
+    jurisdiction TEXT NOT NULL,
+    registration_number TEXT NOT NULL,
+    legal_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    incorporated_at TEXT NOT NULL,
+    registered_address TEXT NOT NULL,
+    officers_json JSONB NOT NULL,
+    source TEXT NOT NULL,
+    hit_count INTEGER NOT NULL DEFAULT 0,
+    total_saved_cents INTEGER NOT NULL DEFAULT 0,
+    cached_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS vault_items (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    algorithm TEXT NOT NULL,
+    iv BYTEA NOT NULL,
+    auth_tag BYTEA NOT NULL,
+    ciphertext BYTEA,
+    estimated_storage_cost_cents INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    purged_at TIMESTAMPTZ
+  );
+
+  CREATE TABLE IF NOT EXISTS webhook_endpoints (
+    id TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    secret TEXT NOT NULL,
+    events_json JSONB NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    id TEXT PRIMARY KEY,
+    endpoint_id TEXT NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL,
+    event TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    status_code INTEGER,
+    response_body TEXT,
+    delivered BOOLEAN NOT NULL DEFAULT FALSE,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+`;
+
+const SQLITE_SCHEMA = `
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+
+  CREATE TABLE IF NOT EXISTS flows (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL,
+    theme_json TEXT NOT NULL,
+    blocks_json TEXT NOT NULL,
+    pricing_json TEXT NOT NULL,
+    retention_minutes INTEGER NOT NULL DEFAULT 60,
+    kyb_cache_ttl_hours INTEGER NOT NULL DEFAULT 168,
+    strict_liveness_threshold INTEGER NOT NULL DEFAULT 80,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS verification_sessions (
+    id TEXT PRIMARY KEY,
+    flow_id TEXT NOT NULL REFERENCES flows(id),
+    external_user_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    risk_score INTEGER NOT NULL DEFAULT 0,
+    amount_charged_cents INTEGER NOT NULL DEFAULT 0,
+    wholesale_cost_cents INTEGER NOT NULL DEFAULT 0,
+    builder_margin_cents INTEGER NOT NULL DEFAULT 0,
+    id_result_json TEXT,
+    liveness_result_json TEXT,
+    company_result_json TEXT,
+    payment_paid INTEGER NOT NULL DEFAULT 0,
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS kyb_cache (
+    cache_key TEXT PRIMARY KEY,
+    query TEXT NOT NULL,
+    jurisdiction TEXT NOT NULL,
+    registration_number TEXT NOT NULL,
+    legal_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    incorporated_at TEXT NOT NULL,
+    registered_address TEXT NOT NULL,
+    officers_json TEXT NOT NULL,
+    source TEXT NOT NULL,
+    hit_count INTEGER NOT NULL DEFAULT 0,
+    total_saved_cents INTEGER NOT NULL DEFAULT 0,
+    cached_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS vault_items (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    algorithm TEXT NOT NULL,
+    iv BLOB NOT NULL,
+    auth_tag BLOB NOT NULL,
+    ciphertext BLOB,
+    estimated_storage_cost_cents INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    purged_at TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS webhook_endpoints (
+    id TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    secret TEXT NOT NULL,
+    events_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    id TEXT PRIMARY KEY,
+    endpoint_id TEXT NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL,
+    event TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    status_code INTEGER,
+    response_body TEXT,
+    delivered INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  );
+`;
+
+export async function createDatabase(dbPath?: string): Promise<OrteyoDb> {
+  const databaseUrl = process.env.DATABASE_URL;
+  let db: OrteyoDb;
+
+  if (!dbPath && databaseUrl) {
+    db = new PostgresDb(databaseUrl);
+    await db.exec(POSTGRES_SCHEMA);
+  } else {
+    const resolvedPath = dbPath ?? path.join(DEFAULT_DATA_DIR, "orteyo.db");
+    if (resolvedPath !== ":memory:") {
+      fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+    }
+    db = new SqliteDb(resolvedPath);
+    await db.exec(SQLITE_SCHEMA);
+  }
+
+  await seedDefaults(db);
   return db;
 }
 
@@ -195,8 +399,8 @@ export function getDefaultPricing(): FlowPricing {
   };
 }
 
-function seedDefaults(db: DatabaseSync): void {
-  const existingFlow = db.prepare("SELECT id FROM flows LIMIT 1").get();
+async function seedDefaults(db: OrteyoDb): Promise<void> {
+  const existingFlow = await db.get("SELECT id FROM flows LIMIT 1");
   const now = new Date().toISOString();
 
   if (!existingFlow) {
@@ -215,46 +419,48 @@ function seedDefaults(db: DatabaseSync): void {
       updatedAt: now,
     };
 
-    db.prepare(`
-      INSERT INTO flows (
+    await db.run(
+      `INSERT INTO flows (
         id, name, slug, description, theme_json, blocks_json, pricing_json,
         retention_minutes, kyb_cache_ttl_hours, strict_liveness_threshold, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      defaultFlow.id,
-      defaultFlow.name,
-      defaultFlow.slug,
-      defaultFlow.description,
-      JSON.stringify(defaultFlow.theme),
-      JSON.stringify(defaultFlow.blocks),
-      JSON.stringify(defaultFlow.pricing),
-      defaultFlow.retentionMinutes,
-      defaultFlow.kybCacheTtlHours,
-      defaultFlow.strictLivenessThreshold,
-      defaultFlow.createdAt,
-      defaultFlow.updatedAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        defaultFlow.id,
+        defaultFlow.name,
+        defaultFlow.slug,
+        defaultFlow.description,
+        JSON.stringify(defaultFlow.theme),
+        JSON.stringify(defaultFlow.blocks),
+        JSON.stringify(defaultFlow.pricing),
+        defaultFlow.retentionMinutes,
+        defaultFlow.kybCacheTtlHours,
+        defaultFlow.strictLivenessThreshold,
+        defaultFlow.createdAt,
+        defaultFlow.updatedAt,
+      ]
     );
   }
 
-  const existingWebhook = db.prepare("SELECT id FROM webhook_endpoints LIMIT 1").get();
+  const existingWebhook = await db.get("SELECT id FROM webhook_endpoints LIMIT 1");
   if (!existingWebhook) {
     const secret = `whsec_${crypto.randomBytes(16).toString("hex")}`;
-    db.prepare(`
-      INSERT INTO webhook_endpoints (id, url, secret, events_json, enabled, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(
-      "wh_local_sink",
-      "http://localhost:4100/api/webhooks/sink",
-      secret,
-      JSON.stringify([
-        "verification.created",
-        "verification.id_verified",
-        "verification.liveness_checked",
-        "verification.company_checked",
-        "verification.completed",
-      ]),
-      1,
-      now
+    await db.run(
+      `INSERT INTO webhook_endpoints (id, url, secret, events_json, enabled, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        "wh_local_sink",
+        "http://localhost:4100/api/webhooks/sink",
+        secret,
+        JSON.stringify([
+          "verification.created",
+          "verification.id_verified",
+          "verification.liveness_checked",
+          "verification.company_checked",
+          "verification.completed",
+        ]),
+        true,
+        now,
+      ]
     );
   }
 }

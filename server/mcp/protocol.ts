@@ -176,7 +176,7 @@ export async function handleMcpJsonRpc(
               {
                 uri,
                 mimeType: "application/json",
-                text: JSON.stringify(service.getAnalytics(), null, 2),
+                text: JSON.stringify(await service.getAnalytics(), null, 2),
               },
             ],
           },
@@ -191,7 +191,7 @@ export async function handleMcpJsonRpc(
               {
                 uri,
                 mimeType: "application/json",
-                text: JSON.stringify(service.getFlow("flow_default"), null, 2),
+                text: JSON.stringify(await service.getFlow("flow_default"), null, 2),
               },
             ],
           },
@@ -253,14 +253,14 @@ async function executeMcpTool(
     }
     case "orteyo_get_verification_status": {
       const sessionId = String(args.sessionId || "").trim();
-      const session = service.getSession(sessionId);
+      const session = await service.getSession(sessionId);
       if (!session) throw new Error(`Session not found: ${sessionId}`);
       return session;
     }
     case "orteyo_lookup_company": {
       const query = String(args.query || "").trim();
       if (!query) throw new Error("query is required");
-      const flow = service.getFlow("flow_default")!;
+      const flow = (await service.getFlow("flow_default"))!;
       return await service.kyb.lookupCompany({
         query,
         jurisdiction: args.jurisdiction ? String(args.jurisdiction) : "ANY",
@@ -274,10 +274,10 @@ async function executeMcpTool(
       const flowId = args.flowId ? String(args.flowId) : "flow_default";
       const instruction = String(args.instruction || "").trim();
       if (!instruction) throw new Error("instruction is required");
-      const flow = service.getFlow(flowId);
+      const flow = await service.getFlow(flowId);
       if (!flow) throw new Error(`Flow not found: ${flowId}`);
       const res = runCharlotteAssistant(flow, instruction);
-      const saved = service.updateFlow(flow.id, res.updatedFlow);
+      const saved = await service.updateFlow(flow.id, res.updatedFlow);
       return {
         reply: res.reply,
         actionsApplied: res.actionsApplied,
@@ -286,11 +286,11 @@ async function executeMcpTool(
     }
     case "orteyo_list_vault_items": {
       const limit = Number(args.limit || 20);
-      return service.vault.listItems(limit);
+      return await service.vault.listItems(limit);
     }
     case "orteyo_purge_vault_item": {
       const vaultItemId = String(args.vaultItemId || "").trim();
-      const purged = service.vault.purgeItem(vaultItemId);
+      const purged = await service.vault.purgeItem(vaultItemId);
       return { vaultItemId, purged };
     }
     default:

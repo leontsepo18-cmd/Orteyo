@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import { parseJsonCol, toIsoString, type OrteyoDb } from "../db.js";
 import type { CompanyLookupResult, KybCacheRecord } from "../../shared/types.js";
 
 interface OfficialRegistryEntry {
@@ -72,7 +72,7 @@ const OFFICIAL_REGISTRY_SEED: OfficialRegistryEntry[] = [
 ];
 
 export class KybRegistryService {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: OrteyoDb) {}
 
   async lookupCompany(params: {
     query: string;
@@ -88,16 +88,15 @@ export class KybRegistryService {
     const cacheKey = `${normalizedJurisdiction}::${normalizedQuery}`;
 
     if (!params.forceRefresh) {
-      const cached = this.getValidCached(cacheKey);
+      const cached = await this.getValidCached(cacheKey);
       if (cached) {
         const saved = Math.max(0, params.freshCostCents - params.cacheHitCostCents);
-        this.db
-          .prepare(
-            `UPDATE kyb_cache
-             SET hit_count = hit_count + 1, total_saved_cents = total_saved_cents + ?
-             WHERE cache_key = ?`
-          )
-          .run(saved, cacheKey);
+        await this.db.run(
+          `UPDATE kyb_cache
+           SET hit_count = hit_count + 1, total_saved_cents = total_saved_cents + ?
+           WHERE cache_key = ?`,
+          [saved, cacheKey]
+        );
 
         return {
           query: params.query.trim(),
@@ -108,11 +107,11 @@ export class KybRegistryService {
           entityType: cached.entity_type,
           incorporatedAt: cached.incorporated_at,
           registeredAddress: cached.registered_address,
-          officers: JSON.parse(cached.officers_json) as string[],
+          officers: parseJsonCol<string[]>(cached.officers_json),
           source: cached.source,
           cacheHit: true,
-          cachedAt: cached.cached_at,
-          expiresAt: cached.expires_at,
+          cachedAt: toIsoString(cached.cached_at),
+          expiresAt: toIsoString(cached.expires_at),
           costCents: params.cacheHitCostCents,
           savedCents: saved,
         };
@@ -130,26 +129,24 @@ export class KybRegistryService {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + Math.max(1, params.cacheTtlHours) * 3_600_000);
 
-    this.db
-      .prepare(
-        `INSERT INTO kyb_cache (
-          cache_key, query, jurisdiction, registration_number, legal_name, status,
-          entity_type, incorporated_at, registered_address, officers_json, source,
-          hit_count, total_saved_cents, cached_at, expires_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
-        ON CONFLICT(cache_key) DO UPDATE SET
-          registration_number = excluded.registration_number,
-          legal_name = excluded.legal_name,
-          status = excluded.status,
-          entity_type = excluded.entity_type,
-          incorporated_at = excluded.incorporated_at,
-          registered_address = excluded.registered_address,
-          officers_json = excluded.officers_json,
-          source = excluded.source,
-          cached_at = excluded.cached_at,
-          expires_at = excluded.expires_at`
-      )
-      .run(
+    await this.db.run(
+      `INSERT INTO kyb_cache (
+        cache_key, query, jurisdiction, registration_number, legal_name, status,
+        entity_type, incorporated_at, registered_address, officers_json, source,
+        hit_count, total_saved_cents, cached_at, expires_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+      ON CONFLICT(cache_key) DO UPDATE SET
+        registration_number = excluded.registration_number,
+        legal_name = excluded.legal_name,
+        status = excluded.status,
+        entity_type = excluded.entity_type,
+        incorporated_at = excluded.incorporated_at,
+        registered_address = excluded.registered_address,
+        officers_json = excluded.officers_json,
+        source = excluded.source,
+        cached_at = excluded.cached_at,
+        expires_at = excluded.expires_at`,
+      [
         cacheKey,
         params.query.trim(),
         entry.jurisdiction,
@@ -162,8 +159,9 @@ export class KybRegistryService {
         JSON.stringify(entry.officers),
         entry.source,
         now.toISOString(),
-        expiresAt.toISOString()
-      );
+        expiresAt.toISOString(),
+      ]
+    );
 
     return {
       query: params.query.trim(),
@@ -184,17 +182,8 @@ export class KybRegistryService {
     };
   }
 
-  listCache(limit = 50): KybCacheRecord[] {
-    const rows = this.db
-      .prepare(
-        `SELECT cache_key, query, jurisdiction, registration_number, legal_name, status,
-                entity_type, incorporated_at, registered_address, officers_json, source,
-                hit_count, total_saved_cents, cached_at, expires_at
-         FROM kyb_cache
-         ORDER BY cached_at DESC
-         LIMIT ?`
-      )
-      .all(limit) as Array<{
+  async listCache(limit = 50): Promise<KybCacheRecord[]> {
+    const rows = await this.db.query<{
       cache_key: string;
       query: string;
       jurisdiction: string;
@@ -204,13 +193,21 @@ export class KybRegistryService {
       entity_type: string;
       incorporated_at: string;
       registered_address: string;
-      officers_json: string;
+      officers_json: unknown;
       source: string;
       hit_count: number;
       total_saved_cents: number;
-      cached_at: string;
-      expires_at: string;
-    }>;
+      cached_at: string | Date;
+      expires_at: string | Date;
+    }>(
+      `SELECT cache_key, query, jurisdiction, registration_number, legal_name, status,
+              entity_type, incorporated_at, registered_address, officers_json, source,
+              hit_count, total_saved_cents, cached_at, expires_at
+       FROM kyb_cache
+       ORDER BY cached_at DESC
+       LIMIT ?`,
+      [limit]
+    );
 
     return rows.map((r) => ({
       cacheKey: r.cache_key,
@@ -222,43 +219,37 @@ export class KybRegistryService {
       entityType: r.entity_type,
       incorporatedAt: r.incorporated_at,
       registeredAddress: r.registered_address,
-      officers: JSON.parse(r.officers_json) as string[],
+      officers: parseJsonCol<string[]>(r.officers_json),
       source: r.source,
       hitCount: r.hit_count,
       totalSavedCents: r.total_saved_cents,
-      cachedAt: r.cached_at,
-      expiresAt: r.expires_at,
+      cachedAt: toIsoString(r.cached_at),
+      expiresAt: toIsoString(r.expires_at),
     }));
   }
 
-  invalidateCache(cacheKey: string): boolean {
-    const res = this.db.prepare("DELETE FROM kyb_cache WHERE cache_key = ?").run(cacheKey);
+  async invalidateCache(cacheKey: string): Promise<boolean> {
+    const res = await this.db.run("DELETE FROM kyb_cache WHERE cache_key = ?", [cacheKey]);
     return Number(res.changes) > 0;
   }
 
-  private getValidCached(cacheKey: string) {
+  private async getValidCached(cacheKey: string) {
     const nowIso = new Date().toISOString();
-    return this.db
-      .prepare(
-        `SELECT * FROM kyb_cache WHERE cache_key = ? AND expires_at > ?`
-      )
-      .get(cacheKey, nowIso) as
-      | {
-          cache_key: string;
-          query: string;
-          jurisdiction: string;
-          registration_number: string;
-          legal_name: string;
-          status: "active" | "inactive" | "dissolved" | "pending";
-          entity_type: string;
-          incorporated_at: string;
-          registered_address: string;
-          officers_json: string;
-          source: string;
-          cached_at: string;
-          expires_at: string;
-        }
-      | undefined;
+    return this.db.get<{
+      cache_key: string;
+      query: string;
+      jurisdiction: string;
+      registration_number: string;
+      legal_name: string;
+      status: "active" | "inactive" | "dissolved" | "pending";
+      entity_type: string;
+      incorporated_at: string;
+      registered_address: string;
+      officers_json: unknown;
+      source: string;
+      cached_at: string | Date;
+      expires_at: string | Date;
+    }>(`SELECT * FROM kyb_cache WHERE cache_key = ? AND expires_at > ?`, [cacheKey, nowIso]);
   }
 }
 

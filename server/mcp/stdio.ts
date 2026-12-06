@@ -3,7 +3,7 @@ import { createDatabase } from "../db.js";
 import { OrteyoService } from "../services/sessions.js";
 import { handleMcpJsonRpc, type JsonRpcRequest } from "./protocol.js";
 
-const db = createDatabase();
+const db = await createDatabase();
 const service = new OrteyoService(db);
 
 const rl = readline.createInterface({

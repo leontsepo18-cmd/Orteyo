@@ -7,9 +7,9 @@ import { analyzeIdDocument, analyzeSelfieLiveness } from "./services/kyc.js";
 import { verifyWebhookSignature } from "./services/webhooks.js";
 
 describe("Orteyo Core Platform", () => {
-  it("encrypts ID images with AES-256-GCM, decrypts while valid, and purges on expiry", () => {
-    const { service } = createOrteyoApp({ dbPath: ":memory:" });
-    const stored = service.vault.storeImage({
+  it("encrypts ID images with AES-256-GCM, decrypts while valid, and purges on expiry", async () => {
+    const { service } = await createOrteyoApp({ dbPath: ":memory:" });
+    const stored = await service.vault.storeImage({
       sessionId: "ver_test_1",
       kind: "id_front",
       dataUrlOrBase64: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -18,18 +18,18 @@ describe("Orteyo Core Platform", () => {
 
     assert.equal(stored.algorithm, "aes-256-gcm");
     assert.ok(stored.byteSize > 0);
-    const decrypted = service.vault.decryptItem(stored.id);
+    const decrypted = await service.vault.decryptItem(stored.id);
     assert.ok(decrypted);
     assert.equal(decrypted.mimeType, "image/png");
 
     // Simulate clock passing beyond retention window
-    const purgedCount = service.vault.purgeExpired(new Date(Date.now() + 20 * 60_000));
+    const purgedCount = await service.vault.purgeExpired(new Date(Date.now() + 20 * 60_000));
     assert.equal(purgedCount, 1);
-    assert.equal(service.vault.decryptItem(stored.id), null);
+    assert.equal(await service.vault.decryptItem(stored.id), null);
   });
 
   it("caches KYB company registry lookups and saves repeat-check costs", async () => {
-    const { service } = createOrteyoApp({ dbPath: ":memory:" });
+    const { service } = await createOrteyoApp({ dbPath: ":memory:" });
     const first = await service.kyb.lookupCompany({
       query: "STRIPE PAYMENTS COMPANY",
       jurisdiction: "US-DE",
@@ -78,9 +78,9 @@ describe("Orteyo Core Platform", () => {
     assert.ok(spoof.spoofSignals.length > 0);
   });
 
-  it("updates flow pricing, steps, retention, and theme via Charlotte AI", () => {
-    const { service } = createOrteyoApp({ dbPath: ":memory:" });
-    const flow = service.getFlow("flow_default")!;
+  it("updates flow pricing, steps, retention, and theme via Charlotte AI", async () => {
+    const { service } = await createOrteyoApp({ dbPath: ":memory:" });
+    const flow = (await service.getFlow("flow_default"))!;
     const res = runCharlotteAssistant(
       flow,
       "Charge users $8.50, require company lookup, store IDs for 15 minutes, and use emerald theme for NovaPay"
@@ -97,7 +97,7 @@ describe("Orteyo Core Platform", () => {
   });
 
   it("runs a full verification session, fires signed webhooks, and serves MCP tool calls", async () => {
-    const { service } = createOrteyoApp({ dbPath: ":memory:" });
+    const { service } = await createOrteyoApp({ dbPath: ":memory:" });
 
     const session = await service.createSession({ externalUserId: "builder_user_99" });
     await service.submitIdStep(session.id, {
@@ -124,8 +124,8 @@ describe("Orteyo Core Platform", () => {
     assert.ok(completed.builderMarginCents > 0);
 
     // Verify signed webhook delivery
-    const endpoints = service.webhooks.listEndpoints();
-    const deliveries = service.webhooks.listDeliveries();
+    const endpoints = await service.webhooks.listEndpoints();
+    const deliveries = await service.webhooks.listDeliveries();
     assert.ok(deliveries.length >= 4);
     const latest = deliveries[0];
     assert.equal(latest.delivered, true);

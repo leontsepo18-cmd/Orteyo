@@ -6,6 +6,12 @@ import express, { type Request, type Response } from "express";
 import { z } from "zod";
 import { createDatabase } from "./db.js";
 import { handleMcpJsonRpc, MCP_TOOLS, type JsonRpcRequest } from "./mcp/protocol.js";
+import {
+  isNeonAuthConfigured,
+  isNeonRealtimeConfigured,
+  sealSessionsLiveQuery,
+  verifyNeonAuthHeader,
+} from "./neon.js";
 import { runCharlotteAssistant } from "./services/charlotte.js";
 import { OrteyoService } from "./services/sessions.js";
 
@@ -17,12 +23,12 @@ export interface SinkEvent {
   receivedAt: string;
 }
 
-export function createOrteyoApp(options?: { dbPath?: string }) {
+export async function createOrteyoApp(options?: { dbPath?: string }) {
   const app = express();
   app.use(cors());
   app.use(express.json({ limit: "10mb" }));
 
-  const db = createDatabase(options?.dbPath);
+  const db = await createDatabase(options?.dbPath);
   const localSinkEvents: SinkEvent[] = [];
   const sseClients = new Set<Response>();
 
@@ -48,26 +54,59 @@ export function createOrteyoApp(options?: { dbPath?: string }) {
 
   // Periodic background sweep of expired ephemeral vault items
   const sweepTimer = setInterval(() => {
-    service.vault.purgeExpired();
+    void service.vault.purgeExpired().catch((err) => {
+      console.error("[vault] purge sweep error:", err);
+    });
   }, 30_000);
   sweepTimer.unref();
 
   app.get("/api/health", (_req, res) => {
     const dbUrl = process.env.DATABASE_URL || "";
-    const provider = dbUrl.includes("neon.tech")
-      ? "neon-postgresql"
-      : dbUrl.includes("supabase")
-        ? "supabase-postgresql"
-        : dbUrl
-          ? "postgresql"
-          : "sqlite-local";
+    const provider =
+      db.dialect === "sqlite"
+        ? "sqlite-local"
+        : dbUrl.includes("neon.tech")
+          ? "neon-postgresql"
+          : dbUrl.includes("supabase")
+            ? "supabase-postgresql"
+            : "postgresql";
     res.json({
       ok: true,
       service: "orteyo",
-      database: dbUrl ? "postgresql" : "sqlite",
+      database: db.dialect === "postgres" ? "postgresql" : "sqlite",
       provider,
+      neonAuth: isNeonAuthConfigured(),
+      neonRealtime: isNeonRealtimeConfigured(),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // Neon Auth protected identity check
+  app.get("/api/auth/me", async (req, res) => {
+    try {
+      const user = await verifyNeonAuthHeader(req.headers.authorization);
+      if (!user) {
+        return res.status(401).json({ error: "Unauthorized" });
+      }
+      res.json({ user: { id: user.userId, email: user.email, name: user.name } });
+    } catch {
+      res.status(401).json({ error: "Invalid or expired token" });
+    }
+  });
+
+  // Neon Realtime sealed live query for verification sessions
+  app.post("/api/realtime/sessions/live", async (_req, res) => {
+    if (!isNeonRealtimeConfigured()) {
+      return res.status(503).json({ error: "Neon Realtime is not configured" });
+    }
+    try {
+      const sealed = await sealSessionsLiveQuery(30);
+      res.json(sealed);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to seal live query",
+      });
+    }
   });
 
   app.get("/api/events", (req, res) => {
@@ -83,20 +122,20 @@ export function createOrteyoApp(options?: { dbPath?: string }) {
   });
 
   // Flows & Charlotte AI
-  app.get("/api/flows", (_req, res) => {
-    res.json(service.listFlows());
+  app.get("/api/flows", async (_req, res) => {
+    res.json(await service.listFlows());
   });
 
-  app.get("/api/flows/:id", (req, res) => {
-    const flow = service.getFlow(req.params.id);
+  app.get("/api/flows/:id", async (req, res) => {
+    const flow = await service.getFlow(req.params.id);
     if (!flow) return res.status(404).json({ error: "Flow not found" });
     res.json(flow);
   });
 
-  app.put("/api/flows/:id", (req, res) => {
-    const existing = service.getFlow(req.params.id);
+  app.put("/api/flows/:id", async (req, res) => {
+    const existing = await service.getFlow(req.params.id);
     if (!existing) return res.status(404).json({ error: "Flow not found" });
-    const updated = service.updateFlow(existing.id, {
+    const updated = await service.updateFlow(existing.id, {
       ...existing,
       ...req.body,
       id: existing.id,
@@ -105,14 +144,14 @@ export function createOrteyoApp(options?: { dbPath?: string }) {
     res.json(updated);
   });
 
-  app.post("/api/flows/:id/charlotte", (req, res) => {
-    const existing = service.getFlow(req.params.id);
+  app.post("/api/flows/:id/charlotte", async (req, res) => {
+    const existing = await service.getFlow(req.params.id);
     if (!existing) return res.status(404).json({ error: "Flow not found" });
     const parsed = z.object({ prompt: z.string().min(1) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Prompt is required" });
 
     const suggestion = runCharlotteAssistant(existing, parsed.data.prompt);
-    const saved = service.updateFlow(existing.id, suggestion.updatedFlow);
+    const saved = await service.updateFlow(existing.id, suggestion.updatedFlow);
     res.json({
       reply: suggestion.reply,
       actionsApplied: suggestion.actionsApplied,
@@ -121,8 +160,8 @@ export function createOrteyoApp(options?: { dbPath?: string }) {
   });
 
   // Verification Sessions
-  app.get("/api/sessions", (_req, res) => {
-    res.json(service.listSessions());
+  app.get("/api/sessions", async (_req, res) => {
+    res.json(await service.listSessions());
   });
 
   app.post("/api/sessions", async (req, res) => {
@@ -139,8 +178,8 @@ export function createOrteyoApp(options?: { dbPath?: string }) {
     res.status(201).json(session);
   });
 
-  app.get("/api/sessions/:id", (req, res) => {
-    const session = service.getSession(req.params.id);
+  app.get("/api/sessions/:id", async (req, res) => {
+    const session = await service.getSession(req.params.id);
     if (!session) return res.status(404).json({ error: "Session not found" });
     res.json(session);
   });
@@ -226,8 +265,8 @@ export function createOrteyoApp(options?: { dbPath?: string }) {
   });
 
   // Direct KYB lookup & cache inspection
-  app.get("/api/kyb/cache", (_req, res) => {
-    res.json(service.kyb.listCache());
+  app.get("/api/kyb/cache", async (_req, res) => {
+    res.json(await service.kyb.listCache());
   });
 
   app.post("/api/kyb/lookup", async (req, res) => {
@@ -241,7 +280,7 @@ export function createOrteyoApp(options?: { dbPath?: string }) {
       .safeParse(req.body ?? {});
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
-    const flow = service.getFlow("flow_default")!;
+    const flow = (await service.getFlow("flow_default"))!;
     const result = await service.kyb.lookupCompany({
       query: parsed.data.query,
       jurisdiction: parsed.data.jurisdiction,
@@ -254,39 +293,39 @@ export function createOrteyoApp(options?: { dbPath?: string }) {
     res.json(result);
   });
 
-  app.delete("/api/kyb/cache/:key", (req, res) => {
-    const deleted = service.kyb.invalidateCache(decodeURIComponent(req.params.key));
+  app.delete("/api/kyb/cache/:key", async (req, res) => {
+    const deleted = await service.kyb.invalidateCache(decodeURIComponent(req.params.key));
     res.json({ deleted });
   });
 
   // Ephemeral Encrypted Vault
-  app.get("/api/vault", (_req, res) => {
-    res.json(service.vault.listItems());
+  app.get("/api/vault", async (_req, res) => {
+    res.json(await service.vault.listItems());
   });
 
-  app.post("/api/vault/:id/purge", (req, res) => {
-    const purged = service.vault.purgeItem(req.params.id);
+  app.post("/api/vault/:id/purge", async (req, res) => {
+    const purged = await service.vault.purgeItem(req.params.id);
     res.json({ purged });
   });
 
-  app.post("/api/vault/purge-expired", (_req, res) => {
-    const count = service.vault.purgeExpired();
+  app.post("/api/vault/purge-expired", async (_req, res) => {
+    const count = await service.vault.purgeExpired();
     res.json({ purgedCount: count });
   });
 
-  app.get("/api/vault/:id/preview", (req, res) => {
-    const item = service.vault.decryptItem(req.params.id);
+  app.get("/api/vault/:id/preview", async (req, res) => {
+    const item = await service.vault.decryptItem(req.params.id);
     if (!item) return res.status(410).json({ error: "Vault item expired or purged" });
     res.setHeader("Content-Type", item.mimeType);
     res.send(item.buffer);
   });
 
   // Webhooks
-  app.get("/api/webhooks/endpoints", (_req, res) => {
-    res.json(service.webhooks.listEndpoints());
+  app.get("/api/webhooks/endpoints", async (_req, res) => {
+    res.json(await service.webhooks.listEndpoints());
   });
 
-  app.post("/api/webhooks/endpoints", (req, res) => {
+  app.post("/api/webhooks/endpoints", async (req, res) => {
     const parsed = z
       .object({
         url: z.string().url(),
@@ -294,22 +333,22 @@ export function createOrteyoApp(options?: { dbPath?: string }) {
       })
       .safeParse(req.body ?? {});
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
-    const endpoint = service.webhooks.createEndpoint(parsed.data);
+    const endpoint = await service.webhooks.createEndpoint(parsed.data);
     res.status(201).json(endpoint);
   });
 
-  app.patch("/api/webhooks/endpoints/:id", (req, res) => {
-    const updated = service.webhooks.toggleEndpoint(req.params.id, Boolean(req.body?.enabled));
+  app.patch("/api/webhooks/endpoints/:id", async (req, res) => {
+    const updated = await service.webhooks.toggleEndpoint(req.params.id, Boolean(req.body?.enabled));
     res.json({ updated });
   });
 
-  app.delete("/api/webhooks/endpoints/:id", (req, res) => {
-    const deleted = service.webhooks.deleteEndpoint(req.params.id);
+  app.delete("/api/webhooks/endpoints/:id", async (req, res) => {
+    const deleted = await service.webhooks.deleteEndpoint(req.params.id);
     res.json({ deleted });
   });
 
-  app.get("/api/webhooks/deliveries", (_req, res) => {
-    res.json(service.webhooks.listDeliveries());
+  app.get("/api/webhooks/deliveries", async (_req, res) => {
+    res.json(await service.webhooks.listDeliveries());
   });
 
   app.get("/api/webhooks/sink", (_req, res) => {
@@ -331,8 +370,8 @@ export function createOrteyoApp(options?: { dbPath?: string }) {
   });
 
   // Analytics
-  app.get("/api/analytics", (_req, res) => {
-    res.json(service.getAnalytics());
+  app.get("/api/analytics", async (_req, res) => {
+    res.json(await service.getAnalytics());
   });
 
   // MCP over HTTP JSON-RPC (for ChatGPT / Claude remote MCP connectors & in-app Inspector)

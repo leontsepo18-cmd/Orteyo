@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import { parseJsonCol, toIsoString, type OrteyoDb } from "../db.js";
 import type {
   AnalyticsSummary,
   VerificationFlow,
@@ -17,7 +17,7 @@ export class OrteyoService {
   readonly webhooks: WebhookService;
 
   constructor(
-    private readonly db: DatabaseSync,
+    private readonly db: OrteyoDb,
     localSinkHandler?: (event: string, payload: unknown, signature: string) => void
   ) {
     this.vault = new EphemeralVaultService(db);
@@ -25,30 +25,29 @@ export class OrteyoService {
     this.webhooks = new WebhookService(db, localSinkHandler);
   }
 
-  listFlows(): VerificationFlow[] {
-    const rows = this.db
-      .prepare("SELECT * FROM flows ORDER BY created_at ASC")
-      .all() as Array<Record<string, unknown>>;
+  async listFlows(): Promise<VerificationFlow[]> {
+    const rows = await this.db.query<Record<string, unknown>>(
+      "SELECT * FROM flows ORDER BY created_at ASC"
+    );
     return rows.map(mapFlowRow);
   }
 
-  getFlow(idOrSlug: string): VerificationFlow | null {
-    const row = this.db
-      .prepare("SELECT * FROM flows WHERE id = ? OR slug = ?")
-      .get(idOrSlug, idOrSlug) as Record<string, unknown> | undefined;
+  async getFlow(idOrSlug: string): Promise<VerificationFlow | null> {
+    const row = await this.db.get<Record<string, unknown>>(
+      "SELECT * FROM flows WHERE id = ? OR slug = ?",
+      [idOrSlug, idOrSlug]
+    );
     return row ? mapFlowRow(row) : null;
   }
 
-  updateFlow(id: string, flow: VerificationFlow): VerificationFlow {
+  async updateFlow(id: string, flow: VerificationFlow): Promise<VerificationFlow> {
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `UPDATE flows SET
-          name = ?, description = ?, theme_json = ?, blocks_json = ?, pricing_json = ?,
-          retention_minutes = ?, kyb_cache_ttl_hours = ?, strict_liveness_threshold = ?, updated_at = ?
-         WHERE id = ?`
-      )
-      .run(
+    await this.db.run(
+      `UPDATE flows SET
+        name = ?, description = ?, theme_json = ?, blocks_json = ?, pricing_json = ?,
+        retention_minutes = ?, kyb_cache_ttl_hours = ?, strict_liveness_threshold = ?, updated_at = ?
+       WHERE id = ?`,
+      [
         flow.name,
         flow.description,
         JSON.stringify(flow.theme),
@@ -58,33 +57,33 @@ export class OrteyoService {
         flow.kybCacheTtlHours,
         flow.strictLivenessThreshold,
         now,
-        id
-      );
-    return this.getFlow(id)!;
+        id,
+      ]
+    );
+    return (await this.getFlow(id))!;
   }
 
   async createSession(params: {
     flowId?: string;
     externalUserId: string;
   }): Promise<VerificationSession> {
-    const flow = this.getFlow(params.flowId || "flow_default") || this.listFlows()[0];
+    const flow = (await this.getFlow(params.flowId || "flow_default")) || (await this.listFlows())[0];
     if (!flow) throw new Error("No verification flow configured");
 
     const id = `ver_${crypto.randomBytes(8).toString("hex")}`;
     const now = new Date().toISOString();
     const amountChargedCents = flow.pricing.chargeEndUser ? flow.pricing.userFeeCents : 0;
 
-    this.db
-      .prepare(
-        `INSERT INTO verification_sessions (
-          id, flow_id, external_user_id, status, risk_score,
-          amount_charged_cents, wholesale_cost_cents, builder_margin_cents,
-          payment_paid, created_at, updated_at
-        ) VALUES (?, ?, ?, 'created', 0, ?, 0, ?, 0, ?, ?)`
-      )
-      .run(id, flow.id, params.externalUserId, amountChargedCents, amountChargedCents, now, now);
+    await this.db.run(
+      `INSERT INTO verification_sessions (
+        id, flow_id, external_user_id, status, risk_score,
+        amount_charged_cents, wholesale_cost_cents, builder_margin_cents,
+        payment_paid, created_at, updated_at
+      ) VALUES (?, ?, ?, 'created', 0, ?, 0, ?, ?, ?, ?)`,
+      [id, flow.id, params.externalUserId, amountChargedCents, amountChargedCents, false, now, now]
+    );
 
-    const session = this.getSession(id)!;
+    const session = (await this.getSession(id))!;
     await this.webhooks.dispatch(id, "verification.created", {
       sessionId: id,
       flowId: flow.id,
@@ -94,17 +93,19 @@ export class OrteyoService {
     return session;
   }
 
-  getSession(id: string): VerificationSession | null {
-    const row = this.db
-      .prepare("SELECT * FROM verification_sessions WHERE id = ?")
-      .get(id) as Record<string, unknown> | undefined;
+  async getSession(id: string): Promise<VerificationSession | null> {
+    const row = await this.db.get<Record<string, unknown>>(
+      "SELECT * FROM verification_sessions WHERE id = ?",
+      [id]
+    );
     return row ? mapSessionRow(row) : null;
   }
 
-  listSessions(limit = 30): VerificationSession[] {
-    const rows = this.db
-      .prepare("SELECT * FROM verification_sessions ORDER BY created_at DESC LIMIT ?")
-      .all(limit) as Array<Record<string, unknown>>;
+  async listSessions(limit = 30): Promise<VerificationSession[]> {
+    const rows = await this.db.query<Record<string, unknown>>(
+      "SELECT * FROM verification_sessions ORDER BY created_at DESC LIMIT ?",
+      [limit]
+    );
     return rows.map(mapSessionRow);
   }
 
@@ -112,12 +113,12 @@ export class OrteyoService {
     sessionId: string,
     input: AnalyzeIdInput
   ): Promise<VerificationSession> {
-    const session = this.mustGetSession(sessionId);
-    const flow = this.getFlow(session.flowId)!;
+    const session = await this.mustGetSession(sessionId);
+    const flow = (await this.getFlow(session.flowId))!;
 
     let vaultItemId: string | undefined;
     if (input.imageBase64) {
-      const stored = this.vault.storeImage({
+      const stored = await this.vault.storeImage({
         sessionId,
         kind: "id_front",
         dataUrlOrBase64: input.imageBase64,
@@ -131,16 +132,15 @@ export class OrteyoService {
     const nextWholesale = session.wholesaleCostCents + flow.pricing.baseKycCostCents;
     const margin = session.amountChargedCents - nextWholesale;
 
-    this.db
-      .prepare(
-        `UPDATE verification_sessions
-         SET id_result_json = ?, status = 'in_progress', wholesale_cost_cents = ?,
-             builder_margin_cents = ?, updated_at = ?
-         WHERE id = ?`
-      )
-      .run(JSON.stringify(idResult), nextWholesale, margin, new Date().toISOString(), sessionId);
+    await this.db.run(
+      `UPDATE verification_sessions
+       SET id_result_json = ?, status = 'in_progress', wholesale_cost_cents = ?,
+           builder_margin_cents = ?, updated_at = ?
+       WHERE id = ?`,
+      [JSON.stringify(idResult), nextWholesale, margin, new Date().toISOString(), sessionId]
+    );
 
-    const updated = this.recalculateSessionDecision(sessionId, false);
+    const updated = await this.recalculateSessionDecision(sessionId, false);
     await this.webhooks.dispatch(sessionId, "verification.id_verified", {
       sessionId,
       externalUserId: updated.externalUserId,
@@ -153,12 +153,12 @@ export class OrteyoService {
     sessionId: string,
     input: Omit<AnalyzeLivenessInput, "strictThreshold">
   ): Promise<VerificationSession> {
-    const session = this.mustGetSession(sessionId);
-    const flow = this.getFlow(session.flowId)!;
+    const session = await this.mustGetSession(sessionId);
+    const flow = (await this.getFlow(session.flowId))!;
 
     let vaultItemId: string | undefined;
     if (input.imageBase64) {
-      const stored = this.vault.storeImage({
+      const stored = await this.vault.storeImage({
         sessionId,
         kind: "selfie",
         dataUrlOrBase64: input.imageBase64,
@@ -179,16 +179,15 @@ export class OrteyoService {
     const nextWholesale = session.wholesaleCostCents + flow.pricing.baseLivenessCostCents;
     const margin = session.amountChargedCents - nextWholesale;
 
-    this.db
-      .prepare(
-        `UPDATE verification_sessions
-         SET liveness_result_json = ?, status = 'in_progress', wholesale_cost_cents = ?,
-             builder_margin_cents = ?, updated_at = ?
-         WHERE id = ?`
-      )
-      .run(JSON.stringify(livenessResult), nextWholesale, margin, new Date().toISOString(), sessionId);
+    await this.db.run(
+      `UPDATE verification_sessions
+       SET liveness_result_json = ?, status = 'in_progress', wholesale_cost_cents = ?,
+           builder_margin_cents = ?, updated_at = ?
+       WHERE id = ?`,
+      [JSON.stringify(livenessResult), nextWholesale, margin, new Date().toISOString(), sessionId]
+    );
 
-    const updated = this.recalculateSessionDecision(sessionId, false);
+    const updated = await this.recalculateSessionDecision(sessionId, false);
     await this.webhooks.dispatch(sessionId, "verification.liveness_checked", {
       sessionId,
       externalUserId: updated.externalUserId,
@@ -201,8 +200,8 @@ export class OrteyoService {
     sessionId: string,
     params: { query: string; jurisdiction?: string; forceRefresh?: boolean; tryLiveGleif?: boolean }
   ): Promise<VerificationSession> {
-    const session = this.mustGetSession(sessionId);
-    const flow = this.getFlow(session.flowId)!;
+    const session = await this.mustGetSession(sessionId);
+    const flow = (await this.getFlow(session.flowId))!;
 
     const companyResult = await this.kyb.lookupCompany({
       query: params.query,
@@ -217,16 +216,15 @@ export class OrteyoService {
     const nextWholesale = session.wholesaleCostCents + companyResult.costCents;
     const margin = session.amountChargedCents - nextWholesale;
 
-    this.db
-      .prepare(
-        `UPDATE verification_sessions
-         SET company_result_json = ?, status = 'in_progress', wholesale_cost_cents = ?,
-             builder_margin_cents = ?, updated_at = ?
-         WHERE id = ?`
-      )
-      .run(JSON.stringify(companyResult), nextWholesale, margin, new Date().toISOString(), sessionId);
+    await this.db.run(
+      `UPDATE verification_sessions
+       SET company_result_json = ?, status = 'in_progress', wholesale_cost_cents = ?,
+           builder_margin_cents = ?, updated_at = ?
+       WHERE id = ?`,
+      [JSON.stringify(companyResult), nextWholesale, margin, new Date().toISOString(), sessionId]
+    );
 
-    const updated = this.recalculateSessionDecision(sessionId, false);
+    const updated = await this.recalculateSessionDecision(sessionId, false);
     await this.webhooks.dispatch(sessionId, "verification.company_checked", {
       sessionId,
       externalUserId: updated.externalUserId,
@@ -240,12 +238,13 @@ export class OrteyoService {
     options?: { markPaid?: boolean }
   ): Promise<VerificationSession> {
     if (options?.markPaid) {
-      this.db
-        .prepare("UPDATE verification_sessions SET payment_paid = 1, updated_at = ? WHERE id = ?")
-        .run(new Date().toISOString(), sessionId);
+      await this.db.run(
+        "UPDATE verification_sessions SET payment_paid = ?, updated_at = ? WHERE id = ?",
+        [true, new Date().toISOString(), sessionId]
+      );
     }
 
-    const updated = this.recalculateSessionDecision(sessionId, true);
+    const updated = await this.recalculateSessionDecision(sessionId, true);
     await this.webhooks.dispatch(sessionId, "verification.completed", {
       sessionId,
       externalUserId: updated.externalUserId,
@@ -258,43 +257,37 @@ export class OrteyoService {
     return updated;
   }
 
-  getAnalytics(): AnalyticsSummary {
-    const sessStats = this.db
-      .prepare(
-        `SELECT
-          COUNT(*) AS total,
-          SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved,
-          SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected,
-          SUM(CASE WHEN status = 'needs_review' THEN 1 ELSE 0 END) AS needs_review,
-          COALESCE(SUM(amount_charged_cents), 0) AS revenue,
-          COALESCE(SUM(wholesale_cost_cents), 0) AS wholesale,
-          COALESCE(SUM(builder_margin_cents), 0) AS margin
-         FROM verification_sessions`
-      )
-      .get() as Record<string, number>;
+  async getAnalytics(): Promise<AnalyticsSummary> {
+    const sessStats = (await this.db.get<Record<string, unknown>>(
+      `SELECT
+        COUNT(*) AS total,
+        SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved,
+        SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected,
+        SUM(CASE WHEN status = 'needs_review' THEN 1 ELSE 0 END) AS needs_review,
+        COALESCE(SUM(amount_charged_cents), 0) AS revenue,
+        COALESCE(SUM(wholesale_cost_cents), 0) AS wholesale,
+        COALESCE(SUM(builder_margin_cents), 0) AS margin
+       FROM verification_sessions`
+    )) ?? {};
 
-    const kybStats = this.db
-      .prepare(
-        `SELECT
-          COALESCE(SUM(hit_count), 0) AS hits,
-          COALESCE(SUM(total_saved_cents), 0) AS saved
-         FROM kyb_cache`
-      )
-      .get() as Record<string, number>;
+    const kybStats = (await this.db.get<Record<string, unknown>>(
+      `SELECT
+        COALESCE(SUM(hit_count), 0) AS hits,
+        COALESCE(SUM(total_saved_cents), 0) AS saved
+       FROM kyb_cache`
+    )) ?? {};
 
-    this.vault.purgeExpired();
-    const vaultStats = this.db
-      .prepare(
-        `SELECT
-          SUM(CASE WHEN purged_at IS NULL THEN 1 ELSE 0 END) AS active,
-          SUM(CASE WHEN purged_at IS NOT NULL THEN 1 ELSE 0 END) AS purged
-         FROM vault_items`
-      )
-      .get() as Record<string, number>;
+    await this.vault.purgeExpired();
+    const vaultStats = (await this.db.get<Record<string, unknown>>(
+      `SELECT
+        SUM(CASE WHEN purged_at IS NULL THEN 1 ELSE 0 END) AS active,
+        SUM(CASE WHEN purged_at IS NOT NULL THEN 1 ELSE 0 END) AS purged
+       FROM vault_items`
+    )) ?? {};
 
-    const whStats = this.db
-      .prepare("SELECT SUM(CASE WHEN delivered = 1 THEN 1 ELSE 0 END) AS delivered FROM webhook_deliveries")
-      .get() as Record<string, number>;
+    const whStats = (await this.db.get<Record<string, unknown>>(
+      "SELECT SUM(CASE WHEN delivered THEN 1 ELSE 0 END) AS delivered FROM webhook_deliveries"
+    )) ?? {};
 
     return {
       totalSessions: Number(sessStats.total || 0),
@@ -312,18 +305,18 @@ export class OrteyoService {
     };
   }
 
-  private mustGetSession(id: string): VerificationSession {
-    const s = this.getSession(id);
+  private async mustGetSession(id: string): Promise<VerificationSession> {
+    const s = await this.getSession(id);
     if (!s) throw new Error(`Verification session not found: ${id}`);
     return s;
   }
 
-  private recalculateSessionDecision(
+  private async recalculateSessionDecision(
     sessionId: string,
     finalize: boolean
-  ): VerificationSession {
-    const session = this.mustGetSession(sessionId);
-    const flow = this.getFlow(session.flowId)!;
+  ): Promise<VerificationSession> {
+    const session = await this.mustGetSession(sessionId);
+    const flow = (await this.getFlow(session.flowId))!;
 
     let risk = 5;
     let hardReject = false;
@@ -375,9 +368,10 @@ export class OrteyoService {
       else status = "approved";
     }
 
-    this.db
-      .prepare("UPDATE verification_sessions SET risk_score = ?, status = ?, updated_at = ? WHERE id = ?")
-      .run(risk, status, new Date().toISOString(), sessionId);
+    await this.db.run(
+      "UPDATE verification_sessions SET risk_score = ?, status = ?, updated_at = ? WHERE id = ?",
+      [risk, status, new Date().toISOString(), sessionId]
+    );
 
     return this.mustGetSession(sessionId);
   }
@@ -389,14 +383,14 @@ function mapFlowRow(row: Record<string, unknown>): VerificationFlow {
     name: String(row.name),
     slug: String(row.slug),
     description: String(row.description),
-    theme: JSON.parse(String(row.theme_json)),
-    blocks: JSON.parse(String(row.blocks_json)),
-    pricing: JSON.parse(String(row.pricing_json)),
+    theme: parseJsonCol(row.theme_json),
+    blocks: parseJsonCol(row.blocks_json),
+    pricing: parseJsonCol(row.pricing_json),
     retentionMinutes: Number(row.retention_minutes),
     kybCacheTtlHours: Number(row.kyb_cache_ttl_hours),
     strictLivenessThreshold: Number(row.strict_liveness_threshold),
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
   };
 }
 
@@ -410,12 +404,12 @@ function mapSessionRow(row: Record<string, unknown>): VerificationSession {
     amountChargedCents: Number(row.amount_charged_cents),
     wholesaleCostCents: Number(row.wholesale_cost_cents),
     builderMarginCents: Number(row.builder_margin_cents),
-    idResult: row.id_result_json ? JSON.parse(String(row.id_result_json)) : undefined,
-    livenessResult: row.liveness_result_json ? JSON.parse(String(row.liveness_result_json)) : undefined,
-    companyResult: row.company_result_json ? JSON.parse(String(row.company_result_json)) : undefined,
+    idResult: row.id_result_json ? parseJsonCol(row.id_result_json) : undefined,
+    livenessResult: row.liveness_result_json ? parseJsonCol(row.liveness_result_json) : undefined,
+    companyResult: row.company_result_json ? parseJsonCol(row.company_result_json) : undefined,
     paymentPaid: Boolean(row.payment_paid),
     notes: row.notes ? String(row.notes) : undefined,
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
   };
 }

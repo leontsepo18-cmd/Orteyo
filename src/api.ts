@@ -23,9 +23,21 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getHealth: () =>
-    jsonFetch<{ ok: boolean; service: string; database: string; provider: string; timestamp: string }>(
-      "/api/health"
-    ),
+    jsonFetch<{
+      ok: boolean;
+      service: string;
+      database: string;
+      provider: string;
+      neonAuth?: boolean;
+      neonRealtime?: boolean;
+      timestamp: string;
+    }>("/api/health"),
+  getAuthMe: (token: string) =>
+    jsonFetch<{ user: { id: string; email?: string; name?: string } }>("/api/auth/me", {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  sealLiveSessions: () =>
+    jsonFetch<unknown>("/api/realtime/sessions/live", { method: "POST" }),
   getAnalytics: () => jsonFetch<AnalyticsSummary>("/api/analytics"),
   listFlows: () => jsonFetch<VerificationFlow[]>("/api/flows"),
   updateFlow: (id: string, flow: VerificationFlow) =>

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import { parseJsonCol, toIsoString, type OrteyoDb } from "../db.js";
 import type { WebhookDelivery, WebhookEndpoint } from "../../shared/types.js";
 
 export function signWebhookPayload(secret: string, timestamp: number, payloadJson: string): string {
@@ -29,42 +29,41 @@ export function verifyWebhookSignature(
 
 export class WebhookService {
   constructor(
-    private readonly db: DatabaseSync,
+    private readonly db: OrteyoDb,
     private readonly localSinkHandler?: (event: string, payload: unknown, signature: string) => void
   ) {}
 
-  listEndpoints(): WebhookEndpoint[] {
-    const rows = this.db
-      .prepare("SELECT id, url, secret, events_json, enabled, created_at FROM webhook_endpoints ORDER BY created_at DESC")
-      .all() as Array<{
+  async listEndpoints(): Promise<WebhookEndpoint[]> {
+    const rows = await this.db.query<{
       id: string;
       url: string;
       secret: string;
-      events_json: string;
-      enabled: number;
-      created_at: string;
-    }>;
+      events_json: unknown;
+      enabled: boolean | number;
+      created_at: string | Date;
+    }>(
+      "SELECT id, url, secret, events_json, enabled, created_at FROM webhook_endpoints ORDER BY created_at DESC"
+    );
 
     return rows.map((r) => ({
       id: r.id,
       url: r.url,
       secret: r.secret,
-      events: JSON.parse(r.events_json) as string[],
+      events: parseJsonCol<string[]>(r.events_json),
       enabled: Boolean(r.enabled),
-      createdAt: r.created_at,
+      createdAt: toIsoString(r.created_at),
     }));
   }
 
-  createEndpoint(params: { url: string; events: string[] }): WebhookEndpoint {
+  async createEndpoint(params: { url: string; events: string[] }): Promise<WebhookEndpoint> {
     const id = `wh_${crypto.randomBytes(6).toString("hex")}`;
     const secret = `whsec_${crypto.randomBytes(16).toString("hex")}`;
     const createdAt = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO webhook_endpoints (id, url, secret, events_json, enabled, created_at)
-         VALUES (?, ?, ?, ?, 1, ?)`
-      )
-      .run(id, params.url, secret, JSON.stringify(params.events), createdAt);
+    await this.db.run(
+      `INSERT INTO webhook_endpoints (id, url, secret, events_json, enabled, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, params.url, secret, JSON.stringify(params.events), true, createdAt]
+    );
     return {
       id,
       url: params.url,
@@ -75,28 +74,21 @@ export class WebhookService {
     };
   }
 
-  toggleEndpoint(id: string, enabled: boolean): boolean {
-    const res = this.db
-      .prepare("UPDATE webhook_endpoints SET enabled = ? WHERE id = ?")
-      .run(enabled ? 1 : 0, id);
+  async toggleEndpoint(id: string, enabled: boolean): Promise<boolean> {
+    const res = await this.db.run("UPDATE webhook_endpoints SET enabled = ? WHERE id = ?", [
+      enabled,
+      id,
+    ]);
     return Number(res.changes) > 0;
   }
 
-  deleteEndpoint(id: string): boolean {
-    const res = this.db.prepare("DELETE FROM webhook_endpoints WHERE id = ?").run(id);
+  async deleteEndpoint(id: string): Promise<boolean> {
+    const res = await this.db.run("DELETE FROM webhook_endpoints WHERE id = ?", [id]);
     return Number(res.changes) > 0;
   }
 
-  listDeliveries(limit = 50): WebhookDelivery[] {
-    const rows = this.db
-      .prepare(
-        `SELECT id, endpoint_id, session_id, event, payload, signature,
-                status_code, response_body, delivered, attempts, created_at
-         FROM webhook_deliveries
-         ORDER BY created_at DESC
-         LIMIT ?`
-      )
-      .all(limit) as Array<{
+  async listDeliveries(limit = 50): Promise<WebhookDelivery[]> {
+    const rows = await this.db.query<{
       id: string;
       endpoint_id: string;
       session_id: string;
@@ -105,10 +97,17 @@ export class WebhookService {
       signature: string;
       status_code: number | null;
       response_body: string | null;
-      delivered: number;
+      delivered: boolean | number;
       attempts: number;
-      created_at: string;
-    }>;
+      created_at: string | Date;
+    }>(
+      `SELECT id, endpoint_id, session_id, event, payload, signature,
+              status_code, response_body, delivered, attempts, created_at
+       FROM webhook_deliveries
+       ORDER BY created_at DESC
+       LIMIT ?`,
+      [limit]
+    );
 
     return rows.map((r) => ({
       id: r.id,
@@ -121,12 +120,12 @@ export class WebhookService {
       responseBody: r.response_body,
       delivered: Boolean(r.delivered),
       attempts: r.attempts,
-      createdAt: r.created_at,
+      createdAt: toIsoString(r.created_at),
     }));
   }
 
   async dispatch(sessionId: string, event: string, data: unknown): Promise<WebhookDelivery[]> {
-    const endpoints = this.listEndpoints().filter(
+    const endpoints = (await this.listEndpoints()).filter(
       (e) => e.enabled && (e.events.includes("*") || e.events.includes(event))
     );
     const deliveries: WebhookDelivery[] = [];
@@ -179,14 +178,12 @@ export class WebhookService {
 
       const deliveryId = `whd_${crypto.randomBytes(8).toString("hex")}`;
       const createdAt = new Date().toISOString();
-      this.db
-        .prepare(
-          `INSERT INTO webhook_deliveries (
-            id, endpoint_id, session_id, event, payload, signature,
-            status_code, response_body, delivered, attempts, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
-        )
-        .run(
+      await this.db.run(
+        `INSERT INTO webhook_deliveries (
+          id, endpoint_id, session_id, event, payload, signature,
+          status_code, response_body, delivered, attempts, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+        [
           deliveryId,
           endpoint.id,
           sessionId,
@@ -195,9 +192,10 @@ export class WebhookService {
           signature,
           statusCode,
           responseBody,
-          delivered ? 1 : 0,
-          createdAt
-        );
+          delivered,
+          createdAt,
+        ]
+      );
 
       deliveries.push({
         id: deliveryId,

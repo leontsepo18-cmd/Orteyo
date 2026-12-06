@@ -20,8 +20,11 @@ import { api, formatMoney } from "./api.js";
 import { BuilderStudio } from "./components/BuilderStudio.tsx";
 import { HostedVerify } from "./components/HostedVerify.tsx";
 import { IntegrationsHub } from "./components/IntegrationsHub.tsx";
+import { LiveSessionsBridge } from "./components/LiveSessionsBridge.tsx";
+import { NeonAuthControl } from "./components/NeonAuthModal.tsx";
 import { OverviewHero } from "./components/OverviewHero.tsx";
 import { VaultAndKyb } from "./components/VaultAndKyb.tsx";
+import { realtimeClient } from "./neon.ts";
 
 type TabId = "overview" | "studio" | "verify" | "vault" | "integrations";
 
@@ -51,6 +54,9 @@ export default function App() {
   >([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [dbProvider, setDbProvider] = useState<string>("sqlite-local");
+  const [realtimeStatus, setRealtimeStatus] = useState<string>(
+    realtimeClient ? "connecting" : "off"
+  );
 
   const refreshAll = useCallback(async () => {
     try {
@@ -147,6 +153,23 @@ export default function App() {
             <span className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1 font-mono text-[11px] text-zinc-400">
               DB: <span className="text-zinc-200">{dbProvider}</span>
             </span>
+            {realtimeClient && (
+              <span className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1 font-mono text-[11px] text-zinc-400">
+                RT:{" "}
+                <span
+                  className={
+                    realtimeStatus === "live"
+                      ? "text-emerald-400"
+                      : realtimeStatus === "error"
+                        ? "text-rose-400"
+                        : "text-zinc-200"
+                  }
+                >
+                  {realtimeStatus}
+                </span>
+              </span>
+            )}
+            <NeonAuthControl />
             {analytics && (
               <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1 font-mono text-[11px] text-zinc-300">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
@@ -158,6 +181,13 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {realtimeClient && (
+        <LiveSessionsBridge
+          onStatusChange={setRealtimeStatus}
+          onRowsChanged={() => void refreshAll()}
+        />
+      )}
 
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
         {loadError && (
