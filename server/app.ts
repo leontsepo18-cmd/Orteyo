@@ -14,6 +14,7 @@ import {
 } from "./neon.js";
 import { runCharlotteAssistant } from "./services/charlotte.js";
 import { OrteyoService } from "./services/sessions.js";
+import { VaultConfigurationError } from "./services/vault.js";
 
 export interface SinkEvent {
   id: string;
@@ -35,11 +36,59 @@ function isJsonRpcRequest(value: unknown): value is JsonRpcRequest {
   return request.jsonrpc === "2.0" && typeof request.method === "string" && hasValidId;
 }
 
+function createRateLimiter(options: { windowMs: number; maxRequests: number }) {
+  const windows = new Map<string, { count: number; resetAt: number }>();
+
+  return (req: Request, res: Response, next: express.NextFunction) => {
+    const now = Date.now();
+    const key = req.ip || req.socket.remoteAddress || "unknown";
+    let window = windows.get(key);
+
+    if (!window || window.resetAt <= now) {
+      window = { count: 0, resetAt: now + options.windowMs };
+      windows.set(key, window);
+    }
+    window.count += 1;
+
+    if (windows.size > 10_000) {
+      for (const [entryKey, entry] of windows) {
+        if (entry.resetAt <= now) windows.delete(entryKey);
+      }
+    }
+
+    res.setHeader("RateLimit-Limit", String(options.maxRequests));
+    res.setHeader("RateLimit-Remaining", String(Math.max(0, options.maxRequests - window.count)));
+    if (window.count > options.maxRequests) {
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((window.resetAt - now) / 1000))));
+      return res.status(429).json({ error: "Too many requests. Please try again shortly." });
+    }
+    next();
+  };
+}
+
+const uploadRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 12 });
+const apiRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 300 });
+
+function sendSessionError(err: unknown, req: Request, res: Response): void {
+  if (err instanceof VaultConfigurationError) {
+    res.status(503).json({ error: "Identity image storage is not configured on this service" });
+    return;
+  }
+  const message = err instanceof Error ? err.message : "";
+  if (message.startsWith("Verification session not found:")) {
+    res.status(404).json({ error: "Verification session not found" });
+    return;
+  }
+  console.error(`[sessions] ${req.method} ${req.path} failed:`, err);
+  res.status(500).json({ error: "Unable to process verification step" });
+}
+
 export async function createOrteyoApp(options?: { dbPath?: string }) {
   const app = express();
   app.set("trust proxy", 1);
   app.use(cors());
-  app.use(express.json({ limit: "10mb" }));
+  app.use(express.json({ limit: "8mb" }));
+  app.use("/api", apiRateLimit);
 
   const db = await createDatabase(options?.dbPath);
   const localSinkEvents: SinkEvent[] = [];
@@ -117,9 +166,8 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
       const sealed = await sealSessionsLiveQuery(30);
       res.json(sealed);
     } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : "Failed to seal live query",
-      });
+      console.error("[realtime] unable to seal live query:", err);
+      res.status(503).json({ error: "Neon Realtime is temporarily unavailable" });
     }
   });
 
@@ -198,40 +246,40 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
     res.json(session);
   });
 
-  app.post("/api/sessions/:id/id-document", async (req, res) => {
+  app.post("/api/sessions/:id/id-document", uploadRateLimit, async (req, res) => {
     try {
       const parsed = z
         .object({
           documentType: z.enum(["passport", "drivers_license", "national_id"]).default("passport"),
-          mrzText: z.string().optional(),
-          claimedFullName: z.string().optional(),
-          claimedDocumentNumber: z.string().optional(),
-          claimedNationality: z.string().optional(),
+          mrzText: z.string().max(512).optional(),
+          claimedFullName: z.string().max(160).optional(),
+          claimedDocumentNumber: z.string().max(64).optional(),
+          claimedNationality: z.string().max(3).optional(),
           claimedDateOfBirth: z.string().optional(),
           claimedExpiryDate: z.string().optional(),
-          imageBase64: z.string().optional(),
+          imageBase64: z.string().max(7 * 1024 * 1024).optional(),
           simulateTamper: z.boolean().optional(),
         })
         .safeParse(req.body ?? {});
       if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
-      const updated = await service.submitIdStep(req.params.id, parsed.data);
+      const updated = await service.submitIdStep(String(req.params.id), parsed.data);
       broadcastSse("session_updated", updated);
       res.json(updated);
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : "Session error" });
+      sendSessionError(err, req, res);
     }
   });
 
-  app.post("/api/sessions/:id/liveness", async (req, res) => {
+  app.post("/api/sessions/:id/liveness", uploadRateLimit, async (req, res) => {
     try {
       const parsed = z
         .object({
           mode: z.enum(["webcam", "upload", "simulation"]).default("webcam"),
-          challengePrompt: z.string().default("Look directly at the camera and blink once"),
-          frameCount: z.number().optional(),
-          motionVariance: z.number().optional(),
-          imageBase64: z.string().optional(),
+          challengePrompt: z.string().max(240).default("Look directly at the camera and blink once"),
+          frameCount: z.number().int().min(0).max(120).optional(),
+          motionVariance: z.number().min(0).max(100).optional(),
+          imageBase64: z.string().max(7 * 1024 * 1024).optional(),
           spoofScenario: z
             .enum(["none", "printed_photo", "video_replay", "deepfake_mask"])
             .default("none"),
@@ -239,11 +287,11 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
         .safeParse(req.body ?? {});
       if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
-      const updated = await service.submitLivenessStep(req.params.id, parsed.data);
+      const updated = await service.submitLivenessStep(String(req.params.id), parsed.data);
       broadcastSse("session_updated", updated);
       res.json(updated);
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : "Session error" });
+      sendSessionError(err, req, res);
     }
   });
 
@@ -263,7 +311,7 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
       broadcastSse("session_updated", updated);
       res.json(updated);
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : "Session error" });
+      sendSessionError(err, req, res);
     }
   });
 
@@ -274,7 +322,7 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
       broadcastSse("session_updated", updated);
       res.json(updated);
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : "Session error" });
+      sendSessionError(err, req, res);
     }
   });
 
@@ -336,7 +384,8 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
 
   // Webhooks
   app.get("/api/webhooks/endpoints", async (_req, res) => {
-    res.json(await service.webhooks.listEndpoints());
+    const endpoints = await service.webhooks.listEndpoints();
+    res.json(endpoints.map(({ secret: _secret, ...endpoint }) => endpoint));
   });
 
   app.post("/api/webhooks/endpoints", async (req, res) => {

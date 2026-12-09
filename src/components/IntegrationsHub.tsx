@@ -54,6 +54,7 @@ export function IntegrationsHub({
   const [mcpParamsText, setMcpParamsText] = useState("{}");
   const [mcpOutput, setMcpOutput] = useState<string>("");
   const [mcpBusy, setMcpBusy] = useState(false);
+  const [newWebhookSecret, setNewWebhookSecret] = useState<string | null>(null);
 
   const claudeConfig = JSON.stringify(
     {
@@ -107,8 +108,13 @@ export function IntegrationsHub({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await api.createWebhookEndpoint(newUrl, ["*"]);
-              onRefresh();
+              try {
+                const endpoint = await api.createWebhookEndpoint(newUrl, ["*"]);
+                setNewWebhookSecret(endpoint.secret ?? null);
+                onRefresh();
+              } catch (err) {
+                setNewWebhookSecret(err instanceof Error ? `Error: ${err.message}` : "Unable to create endpoint");
+              }
             }}
             className="flex gap-2"
           >
@@ -127,6 +133,18 @@ export function IntegrationsHub({
             </button>
           </form>
 
+          {newWebhookSecret?.startsWith("Error:") ? (
+            <div role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-800">
+              {newWebhookSecret}
+            </div>
+          ) : newWebhookSecret && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-900">
+              <div className="font-semibold">Webhook signing secret — save it now</div>
+              <code className="mt-1 block break-all font-mono">{newWebhookSecret}</code>
+              <div className="mt-1 text-amber-800">It is shown only once and is not included in endpoint listings.</div>
+            </div>
+          )}
+
           <div className="space-y-2">
             {endpoints.map((ep) => (
               <div
@@ -136,7 +154,7 @@ export function IntegrationsHub({
                 <div className="min-w-0">
                   <div className="truncate font-mono text-slate-200">{ep.url}</div>
                   <div className="mt-0.5 text-[11px] text-slate-500 font-mono">
-                    Secret: {ep.secret.slice(0, 14)}••••
+                    Secret: {ep.secret ? `${ep.secret.slice(0, 14)}••••` : "hidden · shown once at creation"}
                   </div>
                 </div>
                 <label className="flex items-center gap-1.5 text-slate-300">

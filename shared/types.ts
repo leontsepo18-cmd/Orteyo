@@ -137,7 +137,8 @@ export interface VaultItemMetadata {
 export interface WebhookEndpoint {
   id: string;
   url: string;
-  secret: string;
+  /** Returned only at endpoint creation; list responses intentionally omit it. */
+  secret?: string;
   events: string[];
   enabled: boolean;
   createdAt: string;

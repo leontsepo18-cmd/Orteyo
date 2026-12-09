@@ -17,13 +17,18 @@ Required on Render:
 
 - `DATABASE_URL`: PostgreSQL connection string. Use Neon's pooled connection string for app traffic. Production startup fails with a clear message if it is missing; local development can use SQLite without this variable.
 
-Recommended for production vault storage:
+Required to store production vault images:
 
-- `ORTEYO_VAULT_KEY`: stable secret used to encrypt vault images. Use a randomly generated value with at least 32 bytes of entropy and keep it stable across deploys so stored images remain decryptable. If omitted, the server warns and uses a temporary per-process key; avoid storing production images in that mode.
+- `ORTEYO_VAULT_KEY`: stable secret used to encrypt vault images. Use a randomly generated value with at least 32 bytes of entropy and keep it stable across deploys so stored images remain decryptable. Production refuses identity-image storage when it is missing; local development may use a temporary per-process key.
 
 Optional integrations:
 
 - `NEON_AUTH_BASE_URL` and `NEON_AUTH_JWKS_URL`: both are needed to enable Neon Auth. If either is missing, Auth stays disabled.
 - `NEON_REALTIME_SECRET`, `NEON_REALTIME_URL`, and `DATABASE_URL`: all are needed to enable the Realtime endpoint. If any are missing, Realtime stays disabled.
+- `VITE_NEON_AUTH_URL` and `VITE_NEON_REALTIME_URL`: optional client-side URLs for the corresponding Neon Auth and Realtime integrations. Leave them unset to keep those frontend integrations disabled.
+
+Webhook signing secrets are generated per endpoint and shown only in the create response. Endpoint-list responses never include signing secrets. Set the frontend/server API behind an authenticated gateway before using real identity data: the current demo API does not yet enforce user authentication or per-tenant authorization. Upload routes have in-process IP rate limits and size limits, but those controls are not a substitute for authentication or distributed rate limiting.
+
+See `.env.example` for the complete variable list. There is no shared webhook-secret environment variable.
 
 Render's `/api/health` check is local to the service and reports the already initialized database provider without making a separate external health request.

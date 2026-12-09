@@ -11,7 +11,8 @@ export function signWebhookPayload(secret: string, timestamp: number, payloadJso
 export function verifyWebhookSignature(
   secret: string,
   signatureHeader: string,
-  payloadJson: string
+  payloadJson: string,
+  toleranceSeconds = 300
 ): boolean {
   const parts = Object.fromEntries(
     signatureHeader.split(",").map((kv) => {
@@ -21,7 +22,9 @@ export function verifyWebhookSignature(
   );
   const ts = Number(parts.t);
   const v1 = parts.v1;
-  if (!ts || !v1) return false;
+  if (!Number.isSafeInteger(ts) || ts <= 0 || !v1 || Math.abs(Math.floor(Date.now() / 1000) - ts) > toleranceSeconds) {
+    return false;
+  }
   const expected = signWebhookPayload(secret, ts, payloadJson).split("v1=")[1];
   if (!expected || expected.length !== v1.length) return false;
   return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(v1));
@@ -139,7 +142,7 @@ export class WebhookService {
         data,
       };
       const payloadJson = JSON.stringify(envelope);
-      const signature = signWebhookPayload(endpoint.secret, timestamp, payloadJson);
+      const signature = signWebhookPayload(endpoint.secret!, timestamp, payloadJson);
 
       let statusCode: number | null = null;
       let responseBody: string | null = null;

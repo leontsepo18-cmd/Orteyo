@@ -4,11 +4,11 @@ import { createOrteyoApp } from "./app.js";
 import { handleMcpJsonRpc } from "./mcp/protocol.js";
 import { runCharlotteAssistant } from "./services/charlotte.js";
 import { analyzeIdDocument, analyzeSelfieLiveness } from "./services/kyc.js";
-import { verifyWebhookSignature } from "./services/webhooks.js";
+import { signWebhookPayload, verifyWebhookSignature } from "./services/webhooks.js";
 
 describe("Orteyo Core Platform", () => {
   it("encrypts ID images with AES-256-GCM, decrypts while valid, and purges on expiry", async () => {
-    const { service } = await createOrteyoApp({ dbPath: ":memory:" });
+    const { service, db } = await createOrteyoApp({ dbPath: ":memory:" });
     const stored = await service.vault.storeImage({
       sessionId: "ver_test_1",
       kind: "id_front",
@@ -26,6 +26,12 @@ describe("Orteyo Core Platform", () => {
     const purgedCount = await service.vault.purgeExpired(new Date(Date.now() + 20 * 60_000));
     assert.equal(purgedCount, 1);
     assert.equal(await service.vault.decryptItem(stored.id), null);
+    const purgedRow = await db.get<{ ciphertext: Uint8Array | null; purged_at: string | null }>(
+      "SELECT ciphertext, purged_at FROM vault_items WHERE id = ?",
+      [stored.id]
+    );
+    assert.equal(purgedRow?.ciphertext, null);
+    assert.ok(purgedRow?.purged_at);
   });
 
   it("caches KYB company registry lookups and saves repeat-check costs", async () => {
@@ -130,9 +136,15 @@ describe("Orteyo Core Platform", () => {
     const latest = deliveries[0];
     assert.equal(latest.delivered, true);
     assert.equal(
-      verifyWebhookSignature(endpoints[0].secret, latest.signature, latest.payload),
+      verifyWebhookSignature(endpoints[0].secret!, latest.signature, latest.payload),
       true
     );
+    const staleSignature = signWebhookPayload(
+      endpoints[0].secret!,
+      Math.floor(Date.now() / 1000) - 301,
+      latest.payload
+    );
+    assert.equal(verifyWebhookSignature(endpoints[0].secret!, staleSignature, latest.payload), false);
 
     // Verify MCP JSON-RPC tools/list and tools/call
     const mcpList = await handleMcpJsonRpc(

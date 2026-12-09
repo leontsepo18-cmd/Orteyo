@@ -6,6 +6,13 @@ const configuredVaultKey = process.env.ORTEYO_VAULT_KEY?.trim();
 const processVaultKey = crypto.randomBytes(32).toString("base64url");
 const DEFAULT_KEY_SEED = configuredVaultKey || processVaultKey;
 
+export class VaultConfigurationError extends Error {
+  constructor() {
+    super("Vault encryption is unavailable because ORTEYO_VAULT_KEY is not configured");
+    this.name = "VaultConfigurationError";
+  }
+}
+
 if (!configuredVaultKey) {
   console.warn(
     "[vault] ORTEYO_VAULT_KEY is unset; using a temporary process key. Configure a stable secret before storing production identity images."
@@ -31,6 +38,9 @@ export class EphemeralVaultService {
     retentionMinutes: number;
     storageCostPerMbHourCents?: number;
   }): Promise<VaultItemMetadata> {
+    if (!configuredVaultKey && process.env.NODE_ENV === "production") {
+      throw new VaultConfigurationError();
+    }
     const parsed = parseBase64Payload(params.dataUrlOrBase64, params.mimeType ?? "image/png");
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv("aes-256-gcm", this.key, iv);
