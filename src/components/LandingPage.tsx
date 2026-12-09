@@ -50,10 +50,10 @@ function OrteyoMascot() {
 
 export function LandingPage({ onGetStarted }: LandingPageProps) {
   return (
-    <div className="landing-page min-h-screen bg-[#faf8f5] text-[#121715]">
+    <div className="landing-page min-h-screen bg-[#f4f7f3] text-[#0b1712]">
       <header className="landing-header mx-auto flex max-w-[1440px] items-center justify-between px-5 py-5 sm:px-10 lg:px-16">
         <a className="flex items-center gap-2.5" href="#top" aria-label="Orteyo home">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0c8c5e] text-white"><Fingerprint className="h-5 w-5" /></span>
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#075b40] text-white"><Fingerprint className="h-5 w-5" /></span>
           <span className="text-[19px] font-semibold tracking-[-.055em]">Orteyo</span>
         </a>
         <nav className="hidden items-center gap-8 text-[13px] text-[#59665f] md:flex" aria-label="Landing page">
@@ -61,7 +61,7 @@ export function LandingPage({ onGetStarted }: LandingPageProps) {
           <a className="transition hover:text-[#0c8c5e]" href="#security">Security</a>
           <a className="transition hover:text-[#0c8c5e]" href="#developers">Developers</a>
         </nav>
-        <button onClick={onGetStarted} className="inline-flex items-center gap-2 rounded-full bg-[#121715] px-5 py-2.5 text-[12px] font-semibold text-white transition hover:bg-[#0c8c5e]">
+        <button onClick={onGetStarted} className="landing-primary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-[12px] font-bold">
           Get started <ArrowUpRight className="h-3.5 w-3.5" />
         </button>
       </header>
@@ -80,10 +80,10 @@ export function LandingPage({ onGetStarted }: LandingPageProps) {
               Verify people and companies with one configurable platform. Keep sensitive identity data encrypted, connect your tools, and launch on your terms.
             </p>
             <div className="mt-9 flex flex-wrap items-center gap-4">
-              <button onClick={onGetStarted} className="group inline-flex items-center gap-3 rounded-full bg-[#121715] px-6 py-3.5 text-[13px] font-semibold text-white shadow-[0_12px_30px_-16px_rgba(18,23,21,.55)] transition hover:-translate-y-0.5 hover:bg-[#0c8c5e]">
+              <button onClick={onGetStarted} className="landing-primary group inline-flex items-center gap-3 rounded-full px-6 py-3.5 text-[13px] font-bold">
                 Get started <ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
               </button>
-              <a href="#platform" className="inline-flex items-center gap-2 px-2 py-3 text-[13px] font-medium text-[#485450] hover:text-[#0c8c5e]">
+              <a href="#platform" className="landing-secondary inline-flex items-center gap-2 rounded-full px-5 py-3 text-[13px] font-semibold">
                 Explore the platform <ArrowDown className="h-3.5 w-3.5" />
               </a>
             </div>
@@ -95,19 +95,19 @@ export function LandingPage({ onGetStarted }: LandingPageProps) {
           </div>
         </section>
 
-        <section id="platform" className="border-y border-black/[.07] bg-white/65 px-5 py-16 sm:px-10 lg:px-16 lg:py-20">
+        <section id="platform" className="border-y border-[#0b1712]/[.09] bg-white/80 px-5 py-16 sm:px-10 lg:px-16 lg:py-20">
           <div className="mx-auto max-w-[1280px]">
             <p className="font-mono text-[9px] uppercase tracking-[.18em] text-[#0c8c5e]">A calmer way to verify</p>
             <div className="mt-4 flex flex-col justify-between gap-5 md:flex-row md:items-end"><h2 className="max-w-[600px] font-[family-name:var(--font-display)] text-[clamp(2.4rem,5vw,4.3rem)] leading-[.98] tracking-[-.065em]">The checks you need.<br />A flow you control.</h2><p className="max-w-[360px] text-[14px] leading-6 text-[#59665f]">Configure identity, liveness, business lookup, pricing, and integrations from one workspace.</p></div>
             <div className="mt-12 grid gap-4 md:grid-cols-3">
-              {capabilities.map(({ icon: Icon, label, title, body }, i) => <article id={i === 1 ? "security" : i === 2 ? "developers" : undefined} key={label} className="rounded-2xl border border-black/[.07] bg-[#fafbf9] p-6 sm:p-7"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0c8c5e]/[.09] text-[#0c8c5e]"><Icon className="h-5 w-5" /></span><p className="mt-7 font-mono text-[9px] uppercase tracking-[.14em] text-[#0c8c5e]">{label}</p><h3 className="mt-2 max-w-[260px] text-[19px] font-semibold leading-snug tracking-[-.04em]">{title}</h3><p className="mt-3 text-[12px] leading-6 text-[#68736d]">{body}</p></article>)}
+              {capabilities.map(({ icon: Icon, label, title, body }, i) => <article id={i === 1 ? "security" : i === 2 ? "developers" : undefined} key={label} className="rounded-2xl border border-[#0b1712]/[.09] bg-[#f7faf6] p-6 sm:p-7"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0c8c5e]/[.09] text-[#0c8c5e]"><Icon className="h-5 w-5" /></span><p className="mt-7 font-mono text-[9px] uppercase tracking-[.14em] text-[#08704a]">{label}</p><h3 className="mt-2 max-w-[260px] text-[19px] font-semibold leading-snug tracking-[-.04em]">{title}</h3><p className="mt-3 text-[12px] leading-6 text-[#526159]">{body}</p></article>)}
             </div>
           </div>
         </section>
 
         <section className="mx-auto flex max-w-[1280px] flex-col items-start justify-between gap-6 px-5 py-14 sm:px-10 md:flex-row md:items-center lg:px-16 lg:py-20">
           <div><p className="font-mono text-[9px] uppercase tracking-[.16em] text-[#0c8c5e]">Your workspace is ready</p><h2 className="mt-3 font-[family-name:var(--font-display)] text-[clamp(2rem,4vw,3.5rem)] tracking-[-.06em]">Start building with Orteyo.</h2></div>
-          <button onClick={onGetStarted} className="inline-flex items-center gap-3 rounded-full bg-[#121715] px-6 py-3.5 text-[13px] font-semibold text-white transition hover:bg-[#0c8c5e]">Get started <ArrowRight className="h-4 w-4" /></button>
+          <button onClick={onGetStarted} className="landing-primary inline-flex items-center gap-3 rounded-full px-6 py-3.5 text-[13px] font-bold">Get started <ArrowRight className="h-4 w-4" /></button>
         </section>
       </main>
       <footer className="border-t border-black/[.07] px-5 py-5 text-center font-mono text-[8px] uppercase tracking-[.14em] text-[#818b85] sm:px-10">Orteyo · Identity infrastructure · Built for clear, secure onboarding</footer>
