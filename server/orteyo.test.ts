@@ -63,7 +63,7 @@ describe("Orteyo Core Platform", () => {
   it("parses TD3 MRZ and detects selfie spoofing attacks", () => {
     const mrz = [
       "P<USAMORGAN<<ALEXANDER<<<<<<<<<<<<<<<<<<<<<<",
-      "P884920142USA9205148M3108229<<<<<<<<<<<<<<04",
+      "P884920141USA9205141M3108228<<<<<<<<<<<<<<00",
     ].join("\n");
 
     const idRes = analyzeIdDocument({
@@ -73,6 +73,7 @@ describe("Orteyo Core Platform", () => {
     assert.equal(idRes.fullName, "ALEXANDER MORGAN");
     assert.equal(idRes.documentNumber, "P88492014");
     assert.equal(idRes.nationality, "USA");
+    assert.equal(idRes.mrzValid, true);
 
     const spoof = analyzeSelfieLiveness({
       mode: "simulation",

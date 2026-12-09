@@ -22,7 +22,7 @@ interface HostedVerifyProps {
 }
 
 const SAMPLE_MRZ = `P<USAMORGAN<<ALEXANDER<<<<<<<<<<<<<<<<<<<<<<
-P884920142USA9205148M3108229<<<<<<<<<<<<<<04`;
+P884920141USA9205141M3108228<<<<<<<<<<<<<<00`;
 
 const SAMPLE_COMPANIES = [
   "STRIPE PAYMENTS COMPANY",
