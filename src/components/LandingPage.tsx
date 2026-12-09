@@ -1,4 +1,5 @@
-import { ArrowDown, ArrowRight, ArrowUpRight, Fingerprint, LockKeyhole, Workflow } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUpRight, Building2, Fingerprint, LockKeyhole, ShieldCheck, Workflow } from "lucide-react";
+import type { CSSProperties } from "react";
 
 interface LandingPageProps {
   onGetStarted: () => void;
@@ -24,6 +25,28 @@ const capabilities = [
     body: "Build with the flow studio, connect signed webhooks, or call verification tools over MCP.",
   },
 ];
+
+function OrteyoMascot() {
+  return (
+    <div className="mascot-stage" role="img" aria-label="A friendly Orteyo identity mascot made of softly animated mint dots">
+      <div className="mascot-halo" />
+      <div className="mascot-orbit mascot-orbit-outer" aria-hidden="true">
+        {Array.from({ length: 12 }, (_, index) => <i key={index} style={{ "--dot-index": index } as CSSProperties} />)}
+      </div>
+      <div className="mascot-orbit mascot-orbit-inner" aria-hidden="true">
+        {Array.from({ length: 8 }, (_, index) => <i key={index} style={{ "--dot-index": index } as CSSProperties} />)}
+      </div>
+      <div className="mascot-character" aria-hidden="true">
+        <div className="mascot-face"><i /><i /><b /></div>
+        <div className="mascot-base" />
+      </div>
+      <div className="mascot-float mascot-float-person"><Fingerprint /></div>
+      <div className="mascot-float mascot-float-business"><Building2 /></div>
+      <div className="mascot-float mascot-float-shield"><ShieldCheck /></div>
+      <div className="mascot-caption"><span /> Identity, with a human touch</div>
+    </div>
+  );
+}
 
 export function LandingPage({ onGetStarted }: LandingPageProps) {
   return (
@@ -68,28 +91,7 @@ export function LandingPage({ onGetStarted }: LandingPageProps) {
           </div>
 
           <div className="relative z-10 mx-auto w-full max-w-[550px] lg:justify-self-end">
-            <div className="absolute -inset-8 rounded-[40px] bg-[radial-gradient(ellipse_at_center,rgba(19,170,117,.14),transparent_68%)] blur-xl" />
-            <div className="relative overflow-hidden rounded-[22px] border border-black/[.08] bg-white shadow-[0_28px_80px_-42px_rgba(18,23,21,.34)]">
-              <div className="flex items-center justify-between border-b border-black/[.06] px-5 py-4">
-                <div className="flex items-center gap-2.5"><span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#0c8c5e]/[.09] text-[#0c8c5e]"><Fingerprint className="h-4 w-4" /></span><span className="font-mono text-[9px] font-semibold tracking-[.13em] text-[#485450]">ORTEYO / ONBOARDING</span></div>
-                <span className="rounded-full bg-[#0c8c5e]/[.08] px-2.5 py-1 font-mono text-[8px] uppercase tracking-[.12em] text-[#08704a]">Example flow</span>
-              </div>
-              <div className="p-5 sm:p-7">
-                <div className="flex items-start justify-between gap-3">
-                  <div><p className="font-mono text-[9px] uppercase tracking-[.16em] text-[#818b85]">Merchant verification</p><h2 className="mt-2 font-[family-name:var(--font-display)] text-[29px] tracking-[-.05em]">One clear path to trust.</h2></div>
-                  <span className="font-mono text-[9px] text-[#818b85]">01 — 03</span>
-                </div>
-                <div className="mt-6 rounded-xl border border-black/[.07] bg-[#fafbf9] p-4">
-                  <div className="flex items-center gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0c8c5e]/[.09] text-[#0c8c5e]"><Fingerprint className="h-5 w-5" /></span><div className="flex-1"><p className="text-[12px] font-semibold">Identity document</p><p className="mt-0.5 text-[10px] text-[#818b85]">Encrypted · removed after retention window</p></div><span className="h-2 w-2 rounded-full bg-[#13aa75]" /></div>
-                </div>
-                <div className="my-2 ml-9 h-5 border-l border-dashed border-[#0c8c5e]/30" />
-                <div className="rounded-xl border border-black/[.07] p-4">
-                  <div className="flex items-center gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0c8c5e]/[.09] text-[#0c8c5e]"><Workflow className="h-5 w-5" /></span><div className="flex-1"><p className="text-[12px] font-semibold">Business registry lookup</p><p className="mt-0.5 text-[10px] text-[#818b85]">Cached results help reduce repeat checks</p></div><span className="rounded-full bg-[#0c8c5e]/[.07] px-2 py-1 font-mono text-[8px] text-[#08704a]">READY</span></div>
-                </div>
-                <div className="mt-6 flex items-center justify-between border-t border-black/[.06] pt-4 font-mono text-[8px] uppercase tracking-[.12em] text-[#818b85]"><span>Private by design</span><span className="flex items-center gap-1.5 text-[#08704a]"><LockKeyhole className="h-3 w-3" /> Encrypted session</span></div>
-              </div>
-            </div>
-            <div className="absolute -bottom-5 -left-5 hidden rounded-xl border border-black/[.07] bg-white px-4 py-3 shadow-lg sm:block"><p className="font-mono text-[8px] uppercase tracking-[.12em] text-[#818b85]">One platform</p><p className="mt-1 text-[12px] font-semibold">KYC · KYB · MCP</p></div>
+            <OrteyoMascot />
           </div>
         </section>
 
