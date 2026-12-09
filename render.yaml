@@ -3,6 +3,7 @@ services:
     name: orteyo
     runtime: node
     plan: free
+    # NODE_ENV is production for the service, so explicitly install build tools from devDependencies.
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
@@ -11,4 +12,6 @@ services:
       - key: NODE_ENV
         value: production
       - key: DATABASE_URL
+        sync: false
+      - key: ORTEYO_VAULT_KEY
         sync: false

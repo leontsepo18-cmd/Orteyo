@@ -2,7 +2,15 @@ import crypto from "node:crypto";
 import { toIsoString, type OrteyoDb } from "../db.js";
 import type { VaultItemMetadata } from "../../shared/types.js";
 
-const DEFAULT_KEY_SEED = process.env.ORTEYO_VAULT_KEY || "orteyo-dev-ephemeral-vault-master-key-32b";
+const configuredVaultKey = process.env.ORTEYO_VAULT_KEY?.trim();
+const processVaultKey = crypto.randomBytes(32).toString("base64url");
+const DEFAULT_KEY_SEED = configuredVaultKey || processVaultKey;
+
+if (!configuredVaultKey) {
+  console.warn(
+    "[vault] ORTEYO_VAULT_KEY is unset; using a temporary process key. Configure a stable secret before storing production identity images."
+  );
+}
 
 function deriveAesKey(seed: string): Buffer {
   return crypto.createHash("sha256").update(seed).digest();

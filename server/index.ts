@@ -13,6 +13,6 @@ const { createOrteyoApp } = await import("./app.js");
 const PORT = Number(process.env.PORT || 4100);
 const { app } = await createOrteyoApp();
 
-app.listen(PORT, () => {
-  console.log(`Orteyo API & MCP server listening on http://localhost:${PORT}`);
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Orteyo API & MCP server listening on 0.0.0.0:${PORT}`);
 });

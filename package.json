@@ -4,6 +4,9 @@
   "private": true,
   "description": "Orteyo — Programmable KYC/KYB verification, ephemeral encrypted ID vault, drag-and-drop + Charlotte AI flow builder, custom pricing, webhooks, and MCP server.",
   "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "dev": "concurrently -n API,WEB -c cyan,magenta \"tsx watch server/index.ts\" \"vite\"",
     "build": "vite build && tsc -p tsconfig.server.json",

@@ -23,8 +23,21 @@ export interface SinkEvent {
   receivedAt: string;
 }
 
+function isJsonRpcRequest(value: unknown): value is JsonRpcRequest {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const request = value as Record<string, unknown>;
+  const hasValidId =
+    !Object.hasOwn(request, "id") ||
+    request.id === null ||
+    typeof request.id === "string" ||
+    (typeof request.id === "number" && Number.isFinite(request.id));
+
+  return request.jsonrpc === "2.0" && typeof request.method === "string" && hasValidId;
+}
+
 export async function createOrteyoApp(options?: { dbPath?: string }) {
   const app = express();
+  app.set("trust proxy", 1);
   app.use(cors());
   app.use(express.json({ limit: "10mb" }));
 
@@ -70,6 +83,7 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
           : dbUrl.includes("supabase")
             ? "supabase-postgresql"
             : "postgresql";
+    res.setHeader("Cache-Control", "no-store");
     res.json({
       ok: true,
       service: "orteyo",
@@ -379,10 +393,34 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
     res.json({ tools: MCP_TOOLS });
   });
 
+  app.get("/api/mcp", (_req, res) => {
+    res.setHeader("Allow", "POST, OPTIONS");
+    res.status(405).json({
+      error: "Method not allowed",
+      message: "Send a JSON-RPC request with POST /api/mcp. Tool metadata is available at GET /api/mcp/tools.",
+      allowedMethods: ["POST", "OPTIONS"],
+    });
+  });
+
   app.post("/api/mcp", async (req, res) => {
-    const rpcReq = req.body as JsonRpcRequest;
-    const response = await handleMcpJsonRpc(rpcReq, service);
-    if (!response) return res.status(204).end();
+    const rpcReq: unknown = req.body;
+    if (!isJsonRpcRequest(rpcReq)) {
+      const invalidRequest = rpcReq && typeof rpcReq === "object" ? (rpcReq as Record<string, unknown>) : {};
+      const requestId =
+        invalidRequest.id === null ||
+        typeof invalidRequest.id === "string" ||
+        (typeof invalidRequest.id === "number" && Number.isFinite(invalidRequest.id))
+          ? (invalidRequest.id as string | number | null)
+          : null;
+      return res.status(400).json({
+        jsonrpc: "2.0",
+        id: requestId,
+        error: { code: -32600, message: "Invalid JSON-RPC request" },
+      });
+    }
+
+    const response = await handleMcpJsonRpc(rpcReq, service, `${req.protocol}://${req.get("host")}`);
+    if (!response) return res.status(202).end();
     res.json(response);
   });
 
@@ -394,6 +432,33 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
       res.sendFile(path.join(distClient, "index.html"));
     });
   }
+
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ error: "API route not found" });
+  });
+
+  app.use((err: unknown, req: Request, res: Response, _next: express.NextFunction) => {
+    if (res.headersSent) return;
+
+    const error = err as { status?: number; type?: string; message?: string };
+    const status = Number.isInteger(error.status) ? error.status! : 500;
+    const malformedJson = error.type === "entity.parse.failed";
+    const payloadTooLarge = error.type === "entity.too.large";
+
+    if (status >= 500) {
+      console.error(`[http] ${req.method} ${req.path} failed:`, err);
+    }
+
+    res.status(status).json({
+      error: malformedJson
+        ? "Malformed JSON request body"
+        : payloadTooLarge
+          ? "Request body is too large"
+          : status >= 500
+            ? "Internal server error"
+            : error.message || "Request failed",
+    });
+  });
 
   return { app, db, service };
 }

@@ -42,6 +42,8 @@ class PostgresDb implements OrteyoDb {
   constructor(connectionString: string) {
     this.pool = new Pool({
       connectionString: connectionString.replace("sslmode=require", "sslmode=verify-full"),
+      connectionTimeoutMillis: 5_000,
+      max: 10,
     });
     // Prevent idle scale-to-zero disconnects from crashing the Express server
     this.pool.on("error", (err) => {
@@ -298,13 +300,23 @@ const SQLITE_SCHEMA = `
 `;
 
 export async function createDatabase(dbPath?: string): Promise<OrteyoDb> {
-  const databaseUrl = process.env.DATABASE_URL;
+  const databaseUrl = process.env.DATABASE_URL?.trim();
   let db: OrteyoDb;
 
   if (!dbPath && databaseUrl) {
     db = new PostgresDb(databaseUrl);
-    await db.exec(POSTGRES_SCHEMA);
+    try {
+      await db.exec(POSTGRES_SCHEMA);
+    } catch (err) {
+      await db.close().catch(() => undefined);
+      const message = err instanceof Error ? err.message : "Unknown database error";
+      const safeMessage = message.replace(/(postgres(?:ql)?:\/\/)[^@\s]+@/gi, "$1[redacted]@");
+      throw new Error(`PostgreSQL initialization failed: ${safeMessage}`);
+    }
   } else {
+    if (!dbPath && process.env.NODE_ENV === "production") {
+      throw new Error("DATABASE_URL is required in production; configure a PostgreSQL connection string before starting Orteyo.");
+    }
     const resolvedPath = dbPath ?? path.join(DEFAULT_DATA_DIR, "orteyo.db");
     if (resolvedPath !== ":memory:") {
       fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
@@ -313,7 +325,14 @@ export async function createDatabase(dbPath?: string): Promise<OrteyoDb> {
     await db.exec(SQLITE_SCHEMA);
   }
 
-  await seedDefaults(db);
+  try {
+    await seedDefaults(db);
+  } catch (err) {
+    await db.close().catch(() => undefined);
+    const message = err instanceof Error ? err.message : "Unknown database error";
+    const safeMessage = message.replace(/(postgres(?:ql)?:\/\/)[^@\s]+@/gi, "$1[redacted]@");
+    throw new Error(`Database initialization failed while preparing Orteyo data: ${safeMessage}`);
+  }
   return db;
 }
 
