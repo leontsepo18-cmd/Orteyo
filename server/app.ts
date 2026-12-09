@@ -521,7 +521,11 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
     }
     if (isStateless) {
       const clientCapabilities = meta["io.modelcontextprotocol/clientCapabilities"];
-      const requiredName = rpcReq.method === "tools/call" ? params.name : undefined;
+      const requiredName = rpcReq.method === "tools/call"
+        ? params.name
+        : rpcReq.method === "resources/read"
+          ? params.uri
+          : undefined;
       const versionIsSupported = requestVersion === MCP_PROTOCOL_VERSION;
       const validMeta = !!clientCapabilities &&
         typeof clientCapabilities === "object" && !Array.isArray(clientCapabilities);

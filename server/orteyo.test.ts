@@ -50,6 +50,10 @@ describe("Orteyo Core Platform", () => {
       assert.equal(listed.result._meta["io.modelcontextprotocol/serverInfo"] !== undefined, true);
       assert.equal(JSON.stringify(listed).includes("untrusted-tenant-value"), false);
 
+      const read = await modern("resources/read", { uri: "orteyo://flows/default" }, "orteyo://flows/default");
+      assert.equal(read.status, 200);
+      assert.equal((await read.json() as { result: { resultType: string } }).result.resultType, "complete");
+
       const call = await modern("tools/call", {
         name: "orteyo_lookup_company", arguments: { query: "STRIPE PAYMENTS COMPANY" },
       }, "orteyo_lookup_company");
