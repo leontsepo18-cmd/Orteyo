@@ -23,12 +23,17 @@ import { LiveSessionsBridge } from "./components/LiveSessionsBridge.tsx";
 import { NeonAuthControl } from "./components/NeonAuthModal.tsx";
 import { SealMark } from "./components/Guilloche.tsx";
 import { OverviewHero } from "./components/OverviewHero.tsx";
+import { LandingPage } from "./components/LandingPage.tsx";
 import { VaultAndKyb } from "./components/VaultAndKyb.tsx";
 import { realtimeClient } from "./neon.ts";
 
 type TabId = "overview" | "studio" | "verify" | "vault" | "integrations";
 
 export default function App() {
+  const [appStarted, setAppStarted] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.has("tab") || params.has("session") || sessionStorage.getItem("orteyo-app-started") === "true";
+  });
   const [tab, setTab] = useState<TabId>(() => {
     const param = new URLSearchParams(window.location.search).get("tab");
     if (
@@ -116,6 +121,16 @@ export default function App() {
 
   const statusDot = realtimeStatus === "live" ? "bg-emerald-400" : realtimeStatus === "error" ? "bg-rose-400" : "bg-zinc-500";
   const idx = navItems.findIndex((n) => n.id === tab);
+
+  const enterApp = () => {
+    sessionStorage.setItem("orteyo-app-started", "true");
+    setTab("overview");
+    setAppStarted(true);
+  };
+
+  if (!appStarted) {
+    return <LandingPage onGetStarted={enterApp} />;
+  }
 
   return (
     <div className="app-shell min-h-screen text-zinc-100 xl:pl-[248px]">
