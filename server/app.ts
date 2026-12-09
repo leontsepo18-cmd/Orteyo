@@ -5,7 +5,7 @@ import cors from "cors";
 import express, { type Request, type Response } from "express";
 import { z } from "zod";
 import { createDatabase } from "./db.js";
-import { handleMcpJsonRpc, MCP_TOOLS, type JsonRpcRequest } from "./mcp/protocol.js";
+import { handleMcpJsonRpc, MCP_PROTOCOL_VERSION, MCP_SERVER_INFO, MCP_TOOLS, type JsonRpcRequest } from "./mcp/protocol.js";
 import {
   isNeonAuthConfigured,
   isNeonRealtimeConfigured,
@@ -89,6 +89,7 @@ function sendSessionError(err: unknown, req: Request, res: Response): void {
 export async function createOrteyoApp(options?: { dbPath?: string }) {
   const app = express();
   app.set("trust proxy", 1);
+  app.disable("x-powered-by");
   app.use(cors());
   app.use(express.json({ limit: "8mb" }));
   app.use("/api", apiRateLimit);
@@ -486,8 +487,77 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
       });
     }
 
+    const origin = req.get("origin");
+    if (origin) {
+      let parsedOrigin: URL | undefined;
+      try { parsedOrigin = new URL(origin); } catch { /* rejected below */ }
+      const hostname = parsedOrigin?.hostname.toLowerCase() || "";
+      const address = hostname.replace(/^\[|\]$/g, "");
+      const privateV4 = /^127\./.test(address) || /^10\./.test(address) || /^192\.168\./.test(address) ||
+        /^169\.254\./.test(address) || /^172\.(1[6-9]|2\d|3[01])\./.test(address) || address === "0.0.0.0";
+      const privateV6 = address === "::1" || /^f[cd][0-9a-f]{2}:/i.test(address) || /^fe[89ab][0-9a-f]:/i.test(address);
+      const privateOrigin = hostname === "localhost" || hostname.endsWith(".localhost") || privateV4 || privateV6;
+      const requestHost = req.hostname.toLowerCase();
+      const privateRequestHost = requestHost === "localhost" || requestHost.endsWith(".localhost") ||
+        /^127\./.test(requestHost) || requestHost === "::1" || requestHost === "[::1]";
+      const sameLocalOrigin = privateOrigin && privateRequestHost && hostname === requestHost;
+      if (!parsedOrigin || !["http:", "https:"].includes(parsedOrigin.protocol) || (privateOrigin && !sameLocalOrigin) || parsedOrigin.username || parsedOrigin.password) {
+        return res.status(403).json({ jsonrpc: "2.0", id: rpcReq.id ?? null, error: { code: -32600, message: "Origin is not allowed" } });
+      }
+    }
+
+    const protocolHeader = req.get("mcp-protocol-version");
+    if (protocolHeader && protocolHeader !== MCP_PROTOCOL_VERSION && protocolHeader !== "2025-11-25" && protocolHeader !== "2025-06-18") {
+      return res.status(400).json({ jsonrpc: "2.0", id: rpcReq.id ?? null, error: { code: -32022, message: "Unsupported MCP protocol version", data: { supported: [MCP_PROTOCOL_VERSION, "2025-11-25", "2025-06-18"] } } });
+    }
+    const params = (rpcReq.params || {}) as Record<string, unknown>;
+    const meta = params._meta && typeof params._meta === "object" && !Array.isArray(params._meta)
+      ? params._meta as Record<string, unknown>
+      : {};
+    const requestVersion = meta["io.modelcontextprotocol/protocolVersion"];
+    const isStateless = protocolHeader === MCP_PROTOCOL_VERSION || requestVersion === MCP_PROTOCOL_VERSION;
+    if (rpcReq.method === "server/discover" && !isStateless) {
+      return res.status(404).json({ jsonrpc: "2.0", id: rpcReq.id ?? null, error: { code: -32601, message: "Method not found: server/discover requires MCP 2026-07-28" } });
+    }
+    if (isStateless) {
+      const clientCapabilities = meta["io.modelcontextprotocol/clientCapabilities"];
+      const requiredName = rpcReq.method === "tools/call" ? params.name : undefined;
+      const versionIsSupported = requestVersion === MCP_PROTOCOL_VERSION;
+      const validMeta = !!clientCapabilities &&
+        typeof clientCapabilities === "object" && !Array.isArray(clientCapabilities);
+      const validHeaders = protocolHeader === requestVersion && req.get("mcp-method") === rpcReq.method &&
+        (requiredName === undefined || req.get("mcp-name") === requiredName);
+      if (!versionIsSupported) {
+        const missingVersion = requestVersion === undefined;
+        return res.status(400).json({ jsonrpc: "2.0", id: rpcReq.id ?? null, error: {
+          code: missingVersion ? -32602 : -32022,
+          message: missingVersion ? "Stateless MCP request is missing protocol version metadata" : "Unsupported MCP protocol version",
+          ...(!missingVersion ? { data: { supported: [MCP_PROTOCOL_VERSION] } } : {}),
+        } });
+      }
+      if (!validMeta || !validHeaders) {
+        return res.status(400).json({ jsonrpc: "2.0", id: rpcReq.id ?? null, error: {
+          code: validMeta ? -32020 : -32602,
+          message: validMeta ? "MCP request headers do not match the JSON-RPC body" : "Stateless MCP requests require matching protocol metadata and clientCapabilities in params._meta",
+        } });
+      }
+      if (rpcReq.method === "initialize" || rpcReq.method === "notifications/initialized" || rpcReq.method === "ping") {
+        return res.status(404).json({ jsonrpc: "2.0", id: rpcReq.id ?? null, error: { code: -32601, message: `Method not found: ${rpcReq.method}` } });
+      }
+    }
+
     const response = await handleMcpJsonRpc(rpcReq, service, `${req.protocol}://${req.get("host")}`);
     if (!response) return res.status(202).end();
+    if (isStateless && response.result && typeof response.result === "object" && !Array.isArray(response.result)) {
+      const result = response.result as Record<string, unknown>;
+      result.resultType = "complete";
+      result._meta = { "io.modelcontextprotocol/serverInfo": MCP_SERVER_INFO };
+      if (rpcReq.method === "tools/list" || rpcReq.method === "resources/list" || rpcReq.method === "resources/read") {
+        result.ttlMs ??= 60_000;
+        result.cacheScope ??= "private";
+      }
+    }
+    if (isStateless && response.error?.code === -32601) return res.status(404).json(response);
     res.json(response);
   });
 

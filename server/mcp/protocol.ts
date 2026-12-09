@@ -8,6 +8,9 @@ export interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
+export const MCP_SERVER_INFO = { name: "orteyo-mcp", version: "0.1.0" } as const;
+export const MCP_PROTOCOL_VERSION = "2026-07-28" as const;
+
 export interface JsonRpcResponse {
   jsonrpc: "2.0";
   id: string | number | null;
@@ -114,20 +117,35 @@ export async function handleMcpJsonRpc(
   }
 
   try {
+    if (req.method === "server/discover") {
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          resultType: "complete",
+          supportedVersions: [MCP_PROTOCOL_VERSION],
+          capabilities: { tools: {}, resources: {} },
+          instructions: "Each request is independent. Use tools/list to discover tools and tools/call to invoke them.",
+          ttlMs: 60_000,
+          cacheScope: "public",
+          _meta: { "io.modelcontextprotocol/serverInfo": MCP_SERVER_INFO },
+        },
+      };
+    }
+
     if (req.method === "initialize") {
       return {
         jsonrpc: "2.0",
         id,
         result: {
-          protocolVersion: "2024-11-05",
           capabilities: {
             tools: {},
             resources: {},
           },
-          serverInfo: {
-            name: "orteyo-mcp",
-            version: "0.1.0",
-          },
+          protocolVersion: typeof req.params?.protocolVersion === "string"
+            ? req.params.protocolVersion
+            : "2025-11-25",
+          serverInfo: MCP_SERVER_INFO,
         },
       };
     }

@@ -12,10 +12,10 @@ interface IntegrationsHubProps {
 
 const MCP_PRESETS = [
   {
-    label: "Initialize MCP connection",
+    label: "Legacy MCP initialize (2025)",
     method: "initialize",
     params: {
-      protocolVersion: "2024-11-05",
+      protocolVersion: "2025-11-25",
       capabilities: {},
       clientInfo: { name: "orteyo-demo-client", version: "1.0.0" },
     },
@@ -256,23 +256,25 @@ export function IntegrationsHub({
               </button>
             </div>
             <pre className="overflow-x-auto text-[11px] font-mono text-emerald-300">{claudeConfig}</pre>
-            <p className="text-[11px] text-slate-500">For a remote connector, POST JSON-RPC to <code>/api/mcp</code>. Start with initialize, then call tools/list.</p>
+            <p className="text-[11px] text-slate-500">Legacy clients use initialize. Modern 2026 clients use stateless server/discover and send protocol metadata with each request; see the examples below.</p>
           </div>
 
           <details className="rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs text-slate-300">
             <summary className="cursor-pointer font-semibold text-white">Copyable HTTP examples</summary>
-            <p className="mt-2 text-slate-400">Use the live origin below, or replace it with your local server origin.</p>
+            <p className="mt-2 text-slate-400">2026-07-28 requests are stateless and carry version metadata on every call. Replace the live origin with your local server origin to test locally.</p>
             <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-black/30 p-3 font-mono text-[11px] text-emerald-300">{`curl -sS https://orteyo-exp8.onrender.com/api/mcp \\
   -H 'Content-Type: application/json' \\
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"my-app","version":"1.0.0"}}}'
+  -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: server/discover' \\
+  -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
 
 curl -sS https://orteyo-exp8.onrender.com/api/mcp \\
-  -H 'Content-Type: application/json' \\
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+  -H 'Content-Type: application/json' -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/list' \\
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
 
 curl -sS https://orteyo-exp8.onrender.com/api/mcp \\
-  -H 'Content-Type: application/json' \\
-  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"orteyo_lookup_company","arguments":{"query":"STRIPE PAYMENTS COMPANY","jurisdiction":"US-DE"}}}'`}</pre>
+  -H 'Content-Type: application/json' -H 'MCP-Protocol-Version: 2026-07-28' \\
+  -H 'Mcp-Method: tools/call' -H 'Mcp-Name: orteyo_lookup_company' \\
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"orteyo_lookup_company","arguments":{"query":"STRIPE PAYMENTS COMPANY","jurisdiction":"US-DE"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'`}</pre>
             <p className="mt-2 text-slate-400">Webhook deliveries are JSON envelopes with <code>id</code>, <code>type</code>, <code>createdAt</code>, and <code>data</code>. Verify <code>X-Orteyo-Signature</code> against the exact raw request body using the endpoint secret.</p>
           </details>
 

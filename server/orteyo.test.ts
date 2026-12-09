@@ -7,6 +7,76 @@ import { analyzeIdDocument, analyzeSelfieLiveness } from "./services/kyc.js";
 import { signWebhookPayload, verifyWebhookSignature } from "./services/webhooks.js";
 
 describe("Orteyo Core Platform", () => {
+  it("serves modern stateless MCP discovery and tool calls without trusting client metadata", async () => {
+    const { app } = await createOrteyoApp({ dbPath: ":memory:" });
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const endpoint = `http://127.0.0.1:${address.port}/api/mcp`;
+    const modern = async (method: string, params: Record<string, unknown> = {}, name?: string) => {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": method,
+      };
+      if (name) headers["Mcp-Name"] = name;
+      return fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 1, method,
+          params: { ...params, _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "com.example/tenant": "untrusted-tenant-value",
+          } },
+        }),
+      });
+    };
+    try {
+      const discover = await modern("server/discover");
+      const discovered = await discover.json() as { result: { supportedVersions: string[]; resultType: string } };
+      assert.equal(discover.status, 200);
+      assert.deepEqual(discovered.result.supportedVersions, ["2026-07-28"]);
+      assert.equal(discovered.result.resultType, "complete");
+      assert.equal(discover.headers.get("mcp-session-id"), null);
+      assert.equal(discover.headers.get("x-powered-by"), null);
+
+      const list = await modern("tools/list");
+      const listed = await list.json() as { result: { tools: Array<{ name: string }>; _meta: Record<string, unknown> } };
+      assert.equal(list.status, 200);
+      assert.ok(listed.result.tools.length > 0);
+      assert.equal(listed.result._meta["io.modelcontextprotocol/serverInfo"] !== undefined, true);
+      assert.equal(JSON.stringify(listed).includes("untrusted-tenant-value"), false);
+
+      const call = await modern("tools/call", {
+        name: "orteyo_lookup_company", arguments: { query: "STRIPE PAYMENTS COMPANY" },
+      }, "orteyo_lookup_company");
+      assert.equal(call.status, 200);
+      assert.equal(call.headers.get("mcp-session-id"), null);
+
+      const mismatch = await modern("tools/call", { name: "orteyo_lookup_company", arguments: { query: "Stripe" } }, "some-other-tool");
+      assert.equal(mismatch.status, 400);
+      assert.equal((await mismatch.json() as { error: { code: number } }).error.code, -32020);
+
+      const legacy = await fetch(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "legacy", version: "1" } } }),
+      });
+      assert.equal(legacy.status, 200);
+      assert.equal((await legacy.json() as { result: { protocolVersion: string } }).result.protocolVersion, "2025-11-25");
+
+      const invalidOrigin = await fetch(endpoint, {
+        method: "POST", headers: { Origin: "http://localhost:3000", "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/list", params: {} }),
+      });
+      assert.equal(invalidOrigin.status, 403);
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
+    }
+  });
+
   it("encrypts ID images with AES-256-GCM, decrypts while valid, and purges on expiry", async () => {
     const { service, db } = await createOrteyoApp({ dbPath: ":memory:" });
     const stored = await service.vault.storeImage({

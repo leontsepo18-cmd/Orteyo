@@ -35,12 +35,14 @@ Render's `/api/health` check is local to the service and reports the already ini
 
 ## MCP and webhook smoke examples
 
-The HTTP MCP endpoint accepts one JSON-RPC request per `POST /api/mcp`. Start with:
+The HTTP MCP endpoint accepts one JSON-RPC request per `POST /api/mcp`. It supports stateless MCP `2026-07-28` requests with per-request metadata and mirrored headers, and the legacy `initialize` handshake for clients using an earlier version. It does not create or require `Mcp-Session-Id` state. See the [MCP 2026-07-28 specification](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/docs/specification/2026-07-28) and [README.md](README.md) for copy-paste `curl` and PowerShell examples for health, `server/discover`, `tools/list`, `tools/call`, and webhook HMAC verification.
+
+Modern client-supplied `_meta` is unverified protocol metadata; it is not used for tenant selection, authorization, or routing. The server validates protocol and mirrored method/name values against each request body and does not echo client metadata in response headers. The previous version of this section used initialize-first requests; initialize remains supported only for legacy clients.
 
 ```sh
 curl -sS https://orteyo-exp8.onrender.com/api/mcp \
   -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"my-app","version":"1.0.0"}}}'
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"my-app","version":"1.0.0"}}}'
 
 curl -sS https://orteyo-exp8.onrender.com/api/mcp \
   -H 'Content-Type: application/json' \
