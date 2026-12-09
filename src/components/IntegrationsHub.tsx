@@ -12,6 +12,15 @@ interface IntegrationsHubProps {
 
 const MCP_PRESETS = [
   {
+    label: "Initialize MCP connection",
+    method: "initialize",
+    params: {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "orteyo-demo-client", version: "1.0.0" },
+    },
+  },
+  {
     label: "List MCP Tools (tools/list)",
     method: "tools/list",
     params: {},
@@ -60,8 +69,8 @@ export function IntegrationsHub({
     {
       mcpServers: {
         orteyo: {
-          command: "npm",
-          args: ["run", "mcp", "--prefix", "c:/Games/orteyo"],
+          command: "npx",
+          args: ["tsx", "server/mcp/stdio.ts"],
         },
       },
     },
@@ -236,7 +245,7 @@ export function IntegrationsHub({
 
           <div className="rounded-xl border border-slate-800 bg-slate-950 p-3 space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-300">Claude Desktop / Local MCP Config (stdio)</span>
+              <span className="font-semibold text-slate-300">Local MCP Config (run from the Orteyo repo)</span>
               <button
                 type="button"
                 onClick={() => void copyText("claude", claudeConfig)}
@@ -247,7 +256,25 @@ export function IntegrationsHub({
               </button>
             </div>
             <pre className="overflow-x-auto text-[11px] font-mono text-emerald-300">{claudeConfig}</pre>
+            <p className="text-[11px] text-slate-500">For a remote connector, POST JSON-RPC to <code>/api/mcp</code>. Start with initialize, then call tools/list.</p>
           </div>
+
+          <details className="rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs text-slate-300">
+            <summary className="cursor-pointer font-semibold text-white">Copyable HTTP examples</summary>
+            <p className="mt-2 text-slate-400">Use the live origin below, or replace it with your local server origin.</p>
+            <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-black/30 p-3 font-mono text-[11px] text-emerald-300">{`curl -sS https://orteyo-exp8.onrender.com/api/mcp \\
+  -H 'Content-Type: application/json' \\
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"my-app","version":"1.0.0"}}}'
+
+curl -sS https://orteyo-exp8.onrender.com/api/mcp \\
+  -H 'Content-Type: application/json' \\
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+
+curl -sS https://orteyo-exp8.onrender.com/api/mcp \\
+  -H 'Content-Type: application/json' \\
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"orteyo_lookup_company","arguments":{"query":"STRIPE PAYMENTS COMPANY","jurisdiction":"US-DE"}}}'`}</pre>
+            <p className="mt-2 text-slate-400">Webhook deliveries are JSON envelopes with <code>id</code>, <code>type</code>, <code>createdAt</code>, and <code>data</code>. Verify <code>X-Orteyo-Signature</code> against the exact raw request body using the endpoint secret.</p>
+          </details>
 
           {/* Interactive MCP Inspector */}
           <div className="space-y-3 border-t border-slate-800 pt-3">
@@ -290,7 +317,7 @@ export function IntegrationsHub({
                 onClick={() => void runMcpCall()}
                 className="rounded-lg bg-white px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-50"
               >
-                {mcpBusy ? "Executing MCP RPC..." : "Send JSON-RPC Request"}
+                {mcpBusy ? "Waiting for Orteyo…" : "Send JSON-RPC Request"}
               </button>
             </div>
 

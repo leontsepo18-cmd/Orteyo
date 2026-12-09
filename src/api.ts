@@ -16,7 +16,19 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(errText || `HTTP ${res.status}`);
+    let message = `Request failed (${res.status})`;
+    try {
+      const payload = JSON.parse(errText) as { error?: unknown; message?: unknown };
+      if (typeof payload.error === "string") message = payload.error;
+      else if (payload.error && typeof payload.error === "object") {
+        const fields = (payload.error as { fieldErrors?: Record<string, string[]> }).fieldErrors;
+        const firstError = Object.values(fields || {}).flat()[0];
+        if (firstError) message = firstError;
+      } else if (typeof payload.message === "string") message = payload.message;
+    } catch {
+      if (errText.trim()) message = errText.slice(0, 240);
+    }
+    throw new Error(message);
   }
   return (await res.json()) as T;
 }

@@ -158,23 +158,30 @@ export class WebhookService {
         try {
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 3500);
-          const res = await fetch(endpoint.url, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Orteyo-Signature": signature,
-              "X-Orteyo-Event": event,
-            },
-            body: payloadJson,
-            signal: controller.signal,
-          });
-          clearTimeout(timer);
-          statusCode = res.status;
-          responseBody = (await res.text()).slice(0, 500);
-          delivered = res.ok;
+          try {
+            const res = await fetch(endpoint.url, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Orteyo-Signature": signature,
+                "X-Orteyo-Event": event,
+              },
+              body: payloadJson,
+              signal: controller.signal,
+              redirect: "error",
+            });
+            statusCode = res.status;
+            // Avoid storing arbitrary or sensitive response text returned by third parties.
+            responseBody = res.ok ? "Endpoint accepted the event" : `Endpoint returned HTTP ${res.status}`;
+            delivered = res.ok;
+          } finally {
+            clearTimeout(timer);
+          }
         } catch (err) {
           statusCode = 0;
-          responseBody = err instanceof Error ? err.message : "Network delivery error";
+          responseBody = err instanceof Error && err.name === "AbortError"
+            ? "Delivery timed out"
+            : "Unable to reach webhook endpoint";
           delivered = false;
         }
       }

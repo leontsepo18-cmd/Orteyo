@@ -90,10 +90,20 @@ export function HostedVerify({ flow, sessions, onRefreshAll }: HostedVerifyProps
 
   const handleFileUpload = (file: File | undefined) => {
     if (!file) return;
+    setError(null);
+    if (!file.type.startsWith("image/")) {
+      setError("Choose an image file such as JPG, PNG, or WebP.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError("That image is over 5 MB. Choose a smaller photo and try again.");
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") setIdImageDataUrl(reader.result);
     };
+    reader.onerror = () => setError("We could not read that photo. Choose it again or use the sample image.");
     reader.readAsDataURL(file);
   };
 
@@ -392,7 +402,7 @@ export function HostedVerify({ flow, sessions, onRefreshAll }: HostedVerifyProps
                   className="rounded-xl px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
                   style={{ backgroundColor: flow.theme.primaryColor }}
                 >
-                  {busy ? "Extracting & Encrypting..." : "Verify ID & Encrypt Photo →"}
+                  {busy ? "Reading ID and securing photo…" : "Verify ID & Encrypt Photo →"}
                 </button>
               </div>
             )}
@@ -456,7 +466,7 @@ export function HostedVerify({ flow, sessions, onRefreshAll }: HostedVerifyProps
                   className="rounded-xl px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
                   style={{ backgroundColor: flow.theme.primaryColor }}
                 >
-                  {busy ? "Running Anti-Spoof Check..." : "Complete Selfie Liveness →"}
+                  {busy ? "Checking liveness…" : "Complete Selfie Liveness →"}
                 </button>
               </div>
             )}
@@ -530,7 +540,7 @@ export function HostedVerify({ flow, sessions, onRefreshAll }: HostedVerifyProps
                   className="rounded-xl px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
                   style={{ backgroundColor: flow.theme.primaryColor }}
                 >
-                  {busy ? "Checking Official Registry..." : "Lookup Company Record →"}
+                  {busy ? "Checking company records…" : "Lookup Company Record →"}
                 </button>
               </div>
             )}
@@ -646,6 +656,12 @@ export function HostedVerify({ flow, sessions, onRefreshAll }: HostedVerifyProps
                           <div className="text-slate-400">
                             {session.companyResult.registrationNumber} ({session.companyResult.status})
                           </div>
+                          <div className="mt-1 text-[11px] text-slate-500">Source: {session.companyResult.source}</div>
+                          {session.companyResult.source.includes("synthetic") && (
+                            <div role="note" className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-amber-200">
+                              Demo fallback only. This is not an official registry match.
+                            </div>
+                          )}
                           <div
                             className={`mt-1 font-semibold ${
                               session.companyResult.cacheHit ? "text-emerald-400" : "text-sky-400"

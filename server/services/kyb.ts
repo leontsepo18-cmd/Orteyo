@@ -271,13 +271,13 @@ async function queryGleifPublicRegistry(query: string): Promise<OfficialRegistry
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 3000);
-    const url = `https://api.gleif.org/api/v1/lei-records?filter[entity.legalName]=${encodeURIComponent(
-      query
-    )}&page[size]=1`;
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timeout);
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
+    try {
+      const url = `https://api.gleif.org/api/v1/lei-records?filter[entity.legalName]=${encodeURIComponent(
+        query
+      )}&page[size]=1`;
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
       data?: Array<{
         id: string;
         attributes?: {
@@ -289,12 +289,12 @@ async function queryGleifPublicRegistry(query: string): Promise<OfficialRegistry
           };
         };
       }>;
-    };
-    const rec = json.data?.[0];
-    const entity = rec?.attributes?.entity;
-    if (!rec || !entity?.legalName?.name) return null;
-    const addr = entity.legalAddress;
-    return {
+      };
+      const rec = json.data?.[0];
+      const entity = rec?.attributes?.entity;
+      if (!rec || !entity?.legalName?.name) return null;
+      const addr = entity.legalAddress;
+      return {
       registrationNumber: rec.id,
       jurisdiction: addr?.country || "GLOBAL",
       legalName: entity.legalName.name.toUpperCase(),
@@ -305,8 +305,11 @@ async function queryGleifPublicRegistry(query: string): Promise<OfficialRegistry
         .filter(Boolean)
         .join(", "),
       officers: ["Verified via Global Legal Entity Identifier Foundation (GLEIF)"],
-      source: "GLEIF Live Registry API",
-    };
+        source: "GLEIF Live Registry API",
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
   } catch {
     return null;
   }
@@ -337,11 +340,13 @@ function synthesizeDeterministicRegistryRecord(
     legalName: cleanName.endsWith("INC") || cleanName.endsWith("LLC") || cleanName.endsWith("LTD")
       ? cleanName
       : `${cleanName} INC.`,
-    status: dissolved ? "dissolved" : "active",
+    // This fallback supports the demo experience only. Never present a locally
+    // synthesized record as a confirmed registry match.
+    status: dissolved ? "dissolved" : "pending",
     entityType: jur.startsWith("US") ? "Corporation" : "Private Limited Company",
     incorporatedAt: `20${16 + (hash % 8)}-0${1 + (hash % 9)}-15`,
     registeredAddress: `100 Registry Plaza, Suite ${100 + (hash % 800)}, ${jur}`,
     officers: ["Verified Registered Agent on File"],
-    source: jurLabel[jur] || "Official Corporate Registry Gateway",
+    source: `Orteyo demo fallback (synthetic; no registry match) — ${jurLabel[jur] || jur}`,
   };
 }

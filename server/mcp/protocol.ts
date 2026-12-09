@@ -44,7 +44,7 @@ export const MCP_TOOLS = [
   {
     name: "orteyo_lookup_company",
     description:
-      "Look up official company records (KYB) while reusing cached results to save cost on repeat checks.",
+      "Look up matching seeded demo records or attempt the optional live GLEIF registry; unmatched names return an explicitly synthetic demo fallback. Repeat lookups reuse cached results.",
     inputSchema: {
       type: "object",
       properties: {
@@ -206,7 +206,11 @@ export async function handleMcpJsonRpc(
 
     if (req.method === "tools/call") {
       const name = String(req.params?.name || "");
-      const args = (req.params?.arguments as Record<string, unknown>) || {};
+      const rawArgs = req.params?.arguments;
+      if (rawArgs !== undefined && (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs))) {
+        return { jsonrpc: "2.0", id, error: { code: -32602, message: "Tool arguments must be a JSON object" } };
+      }
+      const args = (rawArgs as Record<string, unknown>) || {};
       const payload = await executeMcpTool(name, args, service, baseUrl);
       return {
         jsonrpc: "2.0",
@@ -223,12 +227,14 @@ export async function handleMcpJsonRpc(
       error: { code: -32601, message: `Method not found: ${req.method}` },
     };
   } catch (err) {
+    const rawMessage = err instanceof Error ? err.message : "";
+    const isExpected = /required|not found|unknown (tool|resource|flow)|invalid|must be/i.test(rawMessage);
     return {
       jsonrpc: "2.0",
       id,
       error: {
         code: -32000,
-        message: err instanceof Error ? err.message : "MCP execution error",
+        message: isExpected ? rawMessage : "MCP request failed. Check the request fields and service health, then retry.",
       },
     };
   }
@@ -244,6 +250,7 @@ async function executeMcpTool(
     case "orteyo_create_verification_session": {
       const externalUserId = String(args.externalUserId || "").trim();
       if (!externalUserId) throw new Error("externalUserId is required");
+      if (externalUserId.length > 160) throw new Error("externalUserId must be 160 characters or fewer");
       const flowId = args.flowId ? String(args.flowId) : "flow_default";
       const session = await service.createSession({ flowId, externalUserId });
       return {
@@ -260,6 +267,7 @@ async function executeMcpTool(
     case "orteyo_lookup_company": {
       const query = String(args.query || "").trim();
       if (!query) throw new Error("query is required");
+      if (query.length > 200) throw new Error("query must be 200 characters or fewer");
       const flow = (await service.getFlow("flow_default"))!;
       return await service.kyb.lookupCompany({
         query,
@@ -285,7 +293,9 @@ async function executeMcpTool(
       };
     }
     case "orteyo_list_vault_items": {
-      const limit = Number(args.limit || 20);
+      const requestedLimit = Number(args.limit ?? 20);
+      if (!Number.isFinite(requestedLimit)) throw new Error("limit must be a number between 1 and 100");
+      const limit = Math.min(100, Math.max(1, Math.floor(requestedLimit)));
       return await service.vault.listItems(limit);
     }
     case "orteyo_purge_vault_item": {

@@ -32,3 +32,25 @@ Webhook signing secrets are generated per endpoint and shown only in the create 
 See `.env.example` for the complete variable list. There is no shared webhook-secret environment variable.
 
 Render's `/api/health` check is local to the service and reports the already initialized database provider without making a separate external health request.
+
+## MCP and webhook smoke examples
+
+The HTTP MCP endpoint accepts one JSON-RPC request per `POST /api/mcp`. Start with:
+
+```sh
+curl -sS https://orteyo-exp8.onrender.com/api/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"my-app","version":"1.0.0"}}}'
+
+curl -sS https://orteyo-exp8.onrender.com/api/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+
+curl -sS https://orteyo-exp8.onrender.com/api/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"orteyo_lookup_company","arguments":{"query":"STRIPE PAYMENTS COMPANY","jurisdiction":"US-DE"}}}'
+```
+
+`GET /api/mcp/tools` returns tool metadata. `GET /api/mcp` returns `405` with a pointer to the POST endpoint. Invalid JSON is `400`; JSON-RPC request errors use the standard `jsonrpc`, `id`, and `error` fields. A company absent from the demo seed registry is labeled as a synthetic demo fallback and is not a verified registry match. Live GLEIF lookup is optional and times out quickly.
+
+Webhook deliveries use a JSON envelope `{ "id", "type", "createdAt", "data" }`. `X-Orteyo-Signature` uses `t=<unix-seconds>,v1=<hex-hmac>` and signs `<timestamp>.<exact-raw-body>` with HMAC-SHA256. Receivers should compare signatures in constant time and reject timestamps older than five minutes. Configure a public HTTPS destination; delivery follows no redirects and times out after 3.5 seconds.

@@ -44,6 +44,7 @@ export function BuilderStudio({ flow, onFlowChange, onLaunchHosted }: BuilderStu
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveBadge, setSaveBadge] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const [charlottePrompt, setCharlottePrompt] = useState("");
   const [charlotteBusy, setCharlotteBusy] = useState(false);
@@ -61,11 +62,15 @@ export function BuilderStudio({ flow, onFlowChange, onLaunchHosted }: BuilderStu
   const persistFlow = async (next: VerificationFlow) => {
     onFlowChange(next);
     setSaving(true);
+    setSaveError(null);
     try {
       const saved = await api.updateFlow(flow.id, next);
       onFlowChange(saved);
       setSaveBadge("Saved");
       setTimeout(() => setSaveBadge(null), 1500);
+    } catch (err) {
+      onFlowChange(flow);
+      setSaveError(err instanceof Error ? err.message : "Could not save flow. Try again.");
     } finally {
       setSaving(false);
     }
@@ -106,6 +111,11 @@ export function BuilderStudio({ flow, onFlowChange, onLaunchHosted }: BuilderStu
       setCharlotteFeed((prev) => [
         ...prev,
         { role: "assistant", text: res.reply, actions: res.actionsApplied },
+      ]);
+    } catch (err) {
+      setCharlotteFeed((prev) => [
+        ...prev,
+        { role: "assistant", text: `${err instanceof Error ? err.message : "Charlotte could not update the flow."} Please retry; your current flow was not changed.` },
       ]);
     } finally {
       setCharlotteBusy(false);
@@ -148,6 +158,12 @@ export function BuilderStudio({ flow, onFlowChange, onLaunchHosted }: BuilderStu
               {saving ? "Saving..." : saveBadge || "Synced"}
             </span>
           </div>
+          {saveError && (
+            <div role="alert" className="mb-3 flex items-center justify-between gap-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+              <span>{saveError}</span>
+              <button type="button" onClick={() => setSaveError(null)} className="shrink-0 underline">Dismiss</button>
+            </div>
+          )}
 
           <div className="space-y-2">
             {flow.blocks.map((block, index) => {

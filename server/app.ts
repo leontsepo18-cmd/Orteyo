@@ -32,8 +32,11 @@ function isJsonRpcRequest(value: unknown): value is JsonRpcRequest {
     request.id === null ||
     typeof request.id === "string" ||
     (typeof request.id === "number" && Number.isFinite(request.id));
+  const hasValidParams =
+    !Object.hasOwn(request, "params") ||
+    (request.params !== null && typeof request.params === "object" && !Array.isArray(request.params));
 
-  return request.jsonrpc === "2.0" && typeof request.method === "string" && hasValidId;
+  return request.jsonrpc === "2.0" && typeof request.method === "string" && request.method.length > 0 && hasValidId && hasValidParams;
 }
 
 function createRateLimiter(options: { windowMs: number; maxRequests: number }) {
@@ -230,7 +233,7 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
     const parsed = z
       .object({
         flowId: z.string().optional(),
-        externalUserId: z.string().min(1).default(`user_${Date.now().toString().slice(-5)}`),
+        externalUserId: z.string().trim().min(1).max(160).default(`user_${Date.now().toString().slice(-5)}`),
       })
       .safeParse(req.body ?? {});
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
@@ -255,8 +258,8 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
           claimedFullName: z.string().max(160).optional(),
           claimedDocumentNumber: z.string().max(64).optional(),
           claimedNationality: z.string().max(3).optional(),
-          claimedDateOfBirth: z.string().optional(),
-          claimedExpiryDate: z.string().optional(),
+          claimedDateOfBirth: z.string().max(32).optional(),
+          claimedExpiryDate: z.string().max(32).optional(),
           imageBase64: z.string().max(7 * 1024 * 1024).optional(),
           simulateTamper: z.boolean().optional(),
         })
@@ -299,8 +302,8 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
     try {
       const parsed = z
         .object({
-          query: z.string().min(1),
-          jurisdiction: z.string().optional(),
+          query: z.string().trim().min(1, "Company name or registration number is required").max(200),
+          jurisdiction: z.string().trim().min(1).max(16).optional(),
           forceRefresh: z.boolean().optional(),
           tryLiveGleif: z.boolean().optional(),
         })
@@ -317,7 +320,9 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
 
   app.post("/api/sessions/:id/complete", async (req, res) => {
     try {
-      const markPaid = Boolean(req.body?.markPaid ?? true);
+      const parsed = z.object({ markPaid: z.boolean().default(true) }).safeParse(req.body ?? {});
+      if (!parsed.success) return res.status(400).json({ error: "markPaid must be true or false" });
+      const markPaid = parsed.data.markPaid;
       const updated = await service.completeSession(req.params.id, { markPaid });
       broadcastSse("session_updated", updated);
       res.json(updated);
@@ -334,8 +339,8 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
   app.post("/api/kyb/lookup", async (req, res) => {
     const parsed = z
       .object({
-        query: z.string().min(1),
-        jurisdiction: z.string().optional(),
+        query: z.string().trim().min(1, "Company name or registration number is required").max(200),
+        jurisdiction: z.string().trim().min(1).max(16).optional(),
         forceRefresh: z.boolean().optional(),
         tryLiveGleif: z.boolean().optional(),
       })
@@ -391,8 +396,19 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
   app.post("/api/webhooks/endpoints", async (req, res) => {
     const parsed = z
       .object({
-        url: z.string().url(),
-        events: z.array(z.string()).min(1).default(["*"]),
+        url: z.string().url().refine((value) => {
+          try {
+            const target = new URL(value);
+            const host = target.hostname.toLowerCase();
+            const isLocal = host === "localhost" || host.endsWith(".localhost") || host === "::1" ||
+              /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) ||
+              /^169\.254\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+            return target.protocol === "https:" && !isLocal && !target.username && !target.password;
+          } catch {
+            return false;
+          }
+        }, "Webhook URL must use HTTPS and a public hostname"),
+        events: z.array(z.string().trim().min(1).max(100)).min(1).max(30).default(["*"]),
       })
       .safeParse(req.body ?? {});
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
@@ -401,7 +417,9 @@ export async function createOrteyoApp(options?: { dbPath?: string }) {
   });
 
   app.patch("/api/webhooks/endpoints/:id", async (req, res) => {
-    const updated = await service.webhooks.toggleEndpoint(req.params.id, Boolean(req.body?.enabled));
+    const parsed = z.object({ enabled: z.boolean() }).safeParse(req.body ?? {});
+    if (!parsed.success) return res.status(400).json({ error: "enabled must be true or false" });
+    const updated = await service.webhooks.toggleEndpoint(req.params.id, parsed.data.enabled);
     res.json({ updated });
   });
 
